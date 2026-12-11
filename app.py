@@ -3425,6 +3425,18 @@ def api_sample_paper(name: str):
     return send_from_directory(EXAMPLE_DIR, safe, as_attachment=True)
 
 
+@app.get("/api/sample_regression_evidence")
+def sample_regression_evidence():
+    """Reproduce the model specified in the bundled synthetic manuscript."""
+    paper = (EXAMPLE_DIR / "sample_regression_paper.md").read_text(encoding="utf-8")
+    sentence = next(line for line in paper.splitlines() if line.startswith("线性回归分析结果显示"))
+    data = pd.read_csv(EXAMPLE_DIR / "sample_regression_data.csv")
+    outcome, predictors = "年收入", ["受教育年限", "年龄", "工作经验"]
+    fit = run_linear_regression(data, outcome, predictors)["summary"]
+    return jsonify(sentence=sentence, outcome=outcome, predictors=predictors,
+                   total=len(data), used=fit["n"], r2=fit["r2"], adjusted=fit["adj_r2"])
+
+
 # -----------------------------------------------------------------------------
 # 论文排查接口（路径 B）
 # -----------------------------------------------------------------------------

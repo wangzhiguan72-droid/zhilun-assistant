@@ -23,6 +23,10 @@ import style_triage as st  # noqa: E402
 _spec = importlib.util.spec_from_file_location('style_eval', BASE / 'scripts/style_eval.py')
 se = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(se)
+if not se.R6.exists():
+    se.SYSTEM_GENERIC = 'test generic system'
+    se.SYSTEM_VERTICAL = 'test vertical system'
+    se.TEMPLATE = '{reasons}\n{excerpt}'
 
 #: real28 是仓库外私有语料（.git/info/exclude 排除），新克隆上不存在。
 #: 依赖它的用例显式跳过并说明原因，不报错打红、也不静默当成通过。

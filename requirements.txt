@@ -7,7 +7,7 @@ openpyxl>=3.1
 
 # Markdown 渲染 + Word 导出
 markdown>=3.5
-python-docx>=1.1
+python-docx>=1.2
 
 # 图表生成
 matplotlib>=3.7

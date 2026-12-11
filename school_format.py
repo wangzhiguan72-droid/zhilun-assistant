@@ -7,9 +7,11 @@ import json
 import math
 import re
 import zipfile
+from bisect import bisect_right
+from collections import Counter, defaultdict
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 from docx import Document
 from docx.oxml.ns import qn
 
@@ -359,8 +361,7 @@ def _body_paragraphs(document):
         yield index, para
 
 
-def _check_docx(raw, rules):
-    document = _docx(raw)
+def _check_docx(document, rules):
     findings = []
     body = list(_body_paragraphs(document))
     max_findings = 5000
@@ -373,6 +374,11 @@ def _check_docx(raw, rules):
                                      "无法可靠定位正文起点，请人工核对或添加章节标题。"))
     for index, paragraph in body[:2000]:
         body_checked += 1
+        offsets = []
+        end = 0
+        for run in paragraph.runs:
+            offsets.append((end, end + len(run.text)))
+            end += len(run.text)
         for field in content_fields:
             rule = rules[field]
             if field in FONT_FIELDS or field == "font_size_pt":
@@ -394,6 +400,9 @@ def _check_docx(raw, rules):
                 action = "继承属性或主题字体无法确定，请在 Word 中核对。" if actual is None else (
                     "无需修改。" if status == "compliant" else f"请在 Word 中核对并设置{FIELD_LABEL[field]}。")
                 findings.append(_finding(status, location, field, rule, actual, action))
+                if field in FONT_FIELDS or field in {"font_size_pt", "line_spacing_multiplier"}:
+                    start, end = offsets[run_index - 1] if run_index else (0, len(paragraph.text))
+                    findings[-1]["anchor"] = {"paragraph": index, "run": run_index, "start": start, "end": end}
                 if len(findings) >= max_findings:
                     truncated = True
                     break
@@ -422,6 +431,86 @@ def _check_docx(raw, rules):
     if truncated:
         coverage["excluded"].append("达到 5000 条结果上限后的正文属性")
     return findings, coverage
+
+
+def _annotated_copy(document, findings):
+    paragraphs = document.paragraphs
+    original_text = [node.text for node in document.element.body.iter(qn("w:t"))]
+    groups = defaultdict(list)
+    for f in findings:
+        if f["status"] == "noncompliant" and "anchor" in f:
+            a = f["anchor"]
+            groups[a["paragraph"], f["field"], str(f["actual"])].append((a["run"], f))
+    original_runs = {index: paragraphs[index - 1].runs for index, _, _ in groups}
+    for (index, _, _), entries in groups.items():
+        runs = original_runs[index]
+        batches = []
+        for number, finding in entries:
+            if batches and number and batches[-1][-1][0] == number - 1:
+                batches[-1].append((number, finding))
+            else:
+                batches.append([(number, finding)])
+        # add_comment inserts reference runs; keep using the captured run objects.
+        for batch in batches:
+            number, f = batch[0]
+            selected = runs[number-1:batch[-1][0]] if number else runs
+            if selected:
+                source = {"school": "学校规范", "template": "模板要求", "custom": "自定义规则",
+                          "default": "通用参考"}[f["source"]]
+                basis = f"{source} · {f['quote']}" if f["quote"] else source
+                document.add_comment(selected, text=f"{f['label']}：实际 {f['actual']}，要求 {f['expected']}。\n依据：{basis}\n{f['action']}", author="智论助手")
+    out = io.BytesIO()
+    document.save(out)
+    copy = _docx(out.getvalue())
+    if [node.text for node in copy.element.body.iter(qn("w:t"))] != original_text:
+        raise ValueError("批注副本正文校验失败。")
+    out.seek(0)
+    return send_file(out, as_attachment=True, download_name="格式核对批注.docx",
+                     mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+def _compare_edits(old_doc, new_doc, rules, findings):
+    old_rows, _ = _check_docx(old_doc, rules)
+    old_text = [p.text for p in old_doc.paragraphs]
+    new_text = [p.text for p in new_doc.paragraphs]
+    old_counts, new_counts = Counter(old_text), Counter(new_text)
+    positions = {text: i for i, text in enumerate(new_text, 1)}
+    def plain_runs(doc):
+        return {i for i, p in enumerate(doc.paragraphs, 1) if p.text == "".join(r.text for r in p.runs)}
+    old_plain, new_plain = plain_runs(old_doc), plain_runs(new_doc)
+    by_field = defaultdict(list)
+    for f in findings:
+        if "anchor" in f:
+            by_field[f["anchor"]["paragraph"], f["field"]].append(f)
+    results = []
+    for f in old_rows:
+        if f["status"] != "noncompliant" or "anchor" not in f:
+            continue
+        a = f["anchor"]
+        text = old_text[a["paragraph"] - 1]
+        verdict, measured = "uncertain", []
+        if old_counts[text] == new_counts[text] == 1 and a["paragraph"] in old_plain and positions[text] in new_plain:
+            candidates = by_field[positions[text], f["field"]]
+            covered = 0
+            statuses = set()
+            first = bisect_right(candidates, a["start"], key=lambda item: item["anchor"]["end"])
+            for i in range(first, len(candidates)):
+                item = candidates[i]
+                b = item["anchor"]
+                if b["start"] >= a["end"]:
+                    break
+                overlap = min(a["end"], b["end"]) - max(a["start"], b["start"])
+                if overlap > 0:
+                    covered += overlap
+                    statuses.add(item["status"])
+                    measured.append(item["actual"])
+            if "noncompliant" in statuses:
+                verdict = "remaining"
+            elif statuses == {"compliant"} and covered == a["end"] - a["start"]:
+                verdict = "fixed"
+        results.append(dict(location=f["location"], field=f["label"], previous_actual=f["actual"],
+                            actual=measured, status=verdict))
+    return results
 
 
 def _markdown(profile_version, paper_hash, findings, coverage):
@@ -462,6 +551,8 @@ def format_check():
             raise ValueError("请上传论文文件。")
         name = Path(paper.filename or "").name
         suffix = Path(name).suffix.lower()
+        if request.form.get("action") in {"annotate", "recheck"} and suffix != ".docx":
+            raise ValueError("批注和修改稿复查需要 DOCX 文件。")
         if suffix not in {".docx", ".pdf"}:
             raise ValueError("格式属性检查仅支持 DOCX；PDF 返回未判定。")
         raw = _read_limited(paper, MAX_PAPER)
@@ -473,7 +564,17 @@ def format_check():
         rules = _validate_profile(profile, sources)
         effective, conflicts = _effective_rules(rules)
         if suffix == ".docx":
-            findings, coverage = _check_docx(raw, effective)
+            document = _docx(raw)
+            findings, coverage = _check_docx(document, effective)
+            action = request.form.get("action")
+            if action == "annotate":
+                return _annotated_copy(document, findings)
+            if action == "recheck":
+                original = request.files.get("original")
+                if original is None:
+                    raise ValueError("复查需要初次检查的 DOCX。")
+                original_doc = _docx(_read_limited(original, MAX_PAPER))
+                return jsonify(ok=True, recheck=_compare_edits(original_doc, document, effective, findings))
         else:
             try:
                 from pypdf import PdfReader

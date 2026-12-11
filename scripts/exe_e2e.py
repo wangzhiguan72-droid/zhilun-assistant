@@ -133,6 +133,13 @@ def main():
         # 1) 首页
         st, body = http("/")
         log("GET / 返回首页", st == 200 and len(body) > 50000, "status=%s len=%d" % (st, len(body)))
+
+        demo_status, demo_body = http("/api/sample_regression_evidence")
+        demo = json.loads(demo_body) if demo_status == 200 else {}
+        log("合成论文示例按指定列复算", demo.get("outcome") == "年收入"
+            and demo.get("predictors") == ["受教育年限", "年龄", "工作经验"]
+            and demo.get("used") == demo.get("total") == 120
+            and round(demo["r2"], 4) == 0.5894 and round(demo["adjusted"], 4) == 0.5788)
         # Version and new resources belong to this exact build, never an old R1 log.
         from runpy import run_path
         APP_VERSION = run_path(str(ROOT / 'version.py'))['APP_VERSION']
@@ -143,7 +150,7 @@ def main():
         log("AI 上下文与输出预算控件", all(item in homepage for item in (
             'id="auditContextMode"', 'id="auditOutputTokens"', 'id="auditResearchTools"',
             'value="full"', 'value="16384"')))
-        for resource in ('task_guide.js', 'school_rules_ui.js', 'model_settings_ui.js', 'task_help.js', 'task_ui.css'):
+        for resource in ('task_guide.js', 'school_rules_ui.js', 'doi_checks.js', 'model_settings_ui.js', 'task_help.js', 'task_ui.css'):
             code, content = http('/static/' + resource)
             log('新前端资源 ' + resource, code == 200 and len(content) > 100)
         code, status_body = http('/api/model/status')

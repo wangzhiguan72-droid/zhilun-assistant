@@ -20,6 +20,10 @@ sys.path.insert(0, str(BASE / "scripts"))
 
 import style_eval as se  # noqa: E402
 import style_parser_stamp_audit as A  # noqa: E402
+if not se.R6.exists():
+    se.SYSTEM_GENERIC = 'test generic system'
+    se.SYSTEM_VERTICAL = 'test vertical system'
+    se.TEMPLATE = '{reasons}\n{excerpt}'
 
 ITEM = {"序号": 1, "case": "t-1", "human": "假",
         "reasons": ["空泛套话"], "excerpt": "综上所述，本研究具有重要意义。"}

@@ -178,7 +178,15 @@ def load_old_prompts():
     return mod.SYSTEM_GENERIC, mod.SYSTEM_VERTICAL, mod.TEMPLATE
 
 
-SYSTEM_GENERIC, SYSTEM_VERTICAL, TEMPLATE = load_old_prompts()
+SYSTEM_GENERIC, SYSTEM_VERTICAL, TEMPLATE = (
+    load_old_prompts() if R6.exists() else (None, None, None))
+
+
+def ensure_old_prompts():
+    """Load the historical comparison prompts only when an old arm is used."""
+    global SYSTEM_GENERIC, SYSTEM_VERTICAL, TEMPLATE
+    if SYSTEM_GENERIC is None or SYSTEM_VERTICAL is None or TEMPLATE is None:
+        SYSTEM_GENERIC, SYSTEM_VERTICAL, TEMPLATE = load_old_prompts()
 
 
 # ---------------------------------------------------------------- 响应缓存
@@ -568,6 +576,7 @@ def judge_old(complete, system, reasons, excerpt):
     外层 3 次只对「答了但没判词」重试；API 失败重试统一走 call_with_retry，
     与护栏臂同预算（3 外层 × make_complete 3 内层 = 9 次真调）。
     """
+    ensure_old_prompts()
     prompt = TEMPLATE.format(reasons='；'.join(reasons), excerpt=excerpt[:500])
     last = None
     for _ in range(3):
@@ -634,6 +643,7 @@ def run_one(backend, model, label, arm, trial, items):
                          'model_called': False, 'model_opinion': None,
                          'parse_mode': 'error_fallback'}
         else:
+            ensure_old_prompts()
             system = SYSTEM_GENERIC if arm == 'generic' else SYSTEM_VERTICAL
             v, reason, err, mode = judge_old(complete, system, reasons, excerpt)
             extra = {'model_called': True, 'parse_mode': mode}

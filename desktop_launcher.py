@@ -19,6 +19,7 @@ v2.22 新增（总纲 §四「桌面端下一步」）：
 - 若 5000 端口已有本应用实例，则直接复用并打开浏览器
 - 否则自动寻找空闲端口启动
 """
+import http.client
 import json
 import os
 import re
@@ -62,27 +63,13 @@ def _http_get(url: str, timeout: float) -> str:
 
 
 # ---------------------------------------------------------------------------
-# v2.55 更新检查：远端版本与本机比对，发现新版时在启动横幅后提示
-# （不自动下载、不强制、失败完全静默）。
-#   - **三源**（2026-10-26 加强：双源在国内存在同时失效窗口，实测当夜
-#     api.github.com 通而 jsdelivr/raw 均被重置）：
-#       1) GitHub Releases latest API —— 实时无缓存、国内常年可达（60 次/时/IP，
-#          每次启动一查远用不到）；tag_name 即版本
-#       2) jsdelivr —— 国内 CDN 通常可达；分支引用约有 12 小时缓存延迟
-#       3) raw.githubusercontent —— 海外/代理环境
-#   - 检查跑在**后台 daemon 线程**，断网 / 慢网最坏情况也不拖住启动横幅
-#   - 只读版本号，不触碰用户数据；单源 2s 超时
-#   - 不想被提示：ZL_NO_UPDATE_CHECK=1 关掉
-# 修正记录：首版 URL 误写成不存在的主人 mike84465（永远 404 静默），已改正。
-# ---------------------------------------------------------------------------
+# 两个源都跟随公开的正式 Release。main 可以领先于可下载的 Windows 构建。
 _REPO_SLUG = "wangzhiguan72-droid/zhilun-assistant"
-# (URL, 解析方式)：release_api 解析 JSON 的 tag_name；version_py 解析文本里的 APP_VERSION
+_UPDATE_RELEASES_URL = f"https://github.com/{_REPO_SLUG}/releases"
 _UPDATE_SOURCES = (
     (f"https://api.github.com/repos/{_REPO_SLUG}/releases/latest", "release_api"),
-    (f"https://cdn.jsdelivr.net/gh/{_REPO_SLUG}@main/version.py", "version_py"),
-    (f"https://raw.githubusercontent.com/{_REPO_SLUG}/main/version.py", "version_py"),
+    (f"{_UPDATE_RELEASES_URL}/latest/download/version.json", "manifest"),
 )
-_UPDATE_RELEASES_URL = f"https://github.com/{_REPO_SLUG}/releases"
 
 
 def _parse_version(s: str) -> tuple[int, ...]:
@@ -96,25 +83,28 @@ def _local_version() -> str:
 
 
 def _fetch_remote_version(sources=None, timeout: float = 2.0) -> str | None:
-    """依次试各源，返回远端版本号；全失败 / 解析不出 → None。绝不抛异常。"""
-    for url, kind in (sources if sources is not None else _UPDATE_SOURCES):
+    for url, kind in _UPDATE_SOURCES if sources is None else sources:
         try:
-            req = urllib.request.Request(url, headers={
-                "User-Agent": "zhilun-launcher",
-                "Accept": "application/vnd.github+json",
-            })
+            req = urllib.request.Request(url, headers={"User-Agent": "zhilun-launcher"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                text = resp.read(65536).decode("utf-8", errors="ignore")
+                data = json.loads(resp.read(65536))
+            if not isinstance(data, dict):
+                continue
             if kind == "release_api":
-                data = json.loads(text)
-                tag = (data.get("tag_name", "") if isinstance(data, dict) else "") or ""
-                if re.match(r"^v?\d+(?:\.\d+)*$", tag.strip()):
-                    return tag.strip()
+                if data.get("draft") is not False or data.get("prerelease") is not False:
+                    return None
+                uploaded = {a["name"] for a in data.get("assets", [])
+                            if isinstance(a, dict) and isinstance(a.get("name"), str)
+                            and a.get("state") == "uploaded" and type(a.get("size")) is int
+                            and a["size"] > 0}
+                if not {"Zhilun-Windows.exe", "SHA256SUMS.txt"} <= uploaded:
+                    return None
+                tag = data.get("tag_name")
             else:
-                m = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', text)
-                if m:
-                    return m.group(1)
-        except Exception:  # noqa: BLE001 —— 单源失败换下一家，绝不抛
+                tag = data.get("version")
+            if isinstance(tag, str) and re.fullmatch(r"v[0-9]+(?:\.[0-9]+)*", tag):
+                return tag
+        except (OSError, ValueError, TypeError, http.client.HTTPException):
             continue
     return None
 
@@ -130,7 +120,7 @@ def check_update_notice() -> str | None:
     rv, lv = _parse_version(remote), _parse_version(local)
     if rv and lv and rv > lv:
         return (f"[更新] 发现新版本 {remote}（当前 {local}）。"
-                f"到 {_UPDATE_RELEASES_URL} 下载新 exe 即可，旧数据与设置不受影响。")
+                f"到 {_UPDATE_RELEASES_URL}/tag/{remote} 下载安装包并核对 SHA256。")
     return None
 
 

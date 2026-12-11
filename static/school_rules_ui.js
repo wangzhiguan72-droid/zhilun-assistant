@@ -89,6 +89,48 @@
         + '<details><summary>本次规则与来源档案</summary><pre>'+esc(JSON.stringify(j.provenance,null,2))+'</pre></details>'
         + '<details><summary>已检查与未覆盖范围</summary><pre>'+esc(JSON.stringify(j.coverage,null,2))+'</pre></details>';
       window._lastPaperLintMarkdown += '\n\n' + j.markdown;
+      if (paper.name.toLowerCase().endsWith('.docx') && j.findings.some(x => x.status === 'noncompliant' && x.anchor)) {
+        const download = document.createElement('button'), revise = document.createElement('button');
+        const input = document.createElement('input'), output = document.createElement('div');
+        download.textContent = '下载带批注的 Word 副本';
+        revise.textContent = '上传修改稿复查';
+        input.type = 'file'; input.accept = '.docx'; input.hidden = true;
+        output.setAttribute('aria-live', 'polite');
+        result.prepend(download, revise, input, output);
+        const run = async (action, revised) => {
+          download.disabled = revise.disabled = true;
+          output.textContent = '正在核对…';
+          try {
+            const form = new FormData();
+            form.append('profile', JSON.stringify(snapshot.profile));
+            snapshot.files.forEach(file => form.append('requirements', file));
+            form.append('action', action); form.append('paper', revised || paper);
+            if (revised) form.append('original', paper);
+            const response = await fetch('/api/format_check', {method:'POST', body:form});
+            if (!response.ok) throw new Error('处理失败，请核对文件类型和大小。');
+            if (revised) {
+              const data = await response.json();
+              const states = {fixed:'已修复', remaining:'仍存在', uncertain:'待复核'};
+              output.replaceChildren();
+              data.recheck.forEach(row => {
+                const line = document.createElement('p');
+                line.textContent = [states[row.status], row.location, row.field, String(row.previous_actual) + ' → ' + (row.actual.join('、') || '未定位')].join(' · ');
+                output.append(line);
+              });
+            } else {
+              const link = document.createElement('a');
+              const url = URL.createObjectURL(await response.blob());
+              link.href = url; link.download = paper.name.slice(0, -5) + '-格式批注.docx'; link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 60000);
+              output.textContent = '已生成批注副本。';
+            }
+          } catch (error) { output.textContent = error.message; }
+          finally { download.disabled = revise.disabled = false; }
+        };
+        download.onclick = () => run('annotate');
+        revise.onclick = () => input.click();
+        input.onchange = () => { const file = input.files[0]; input.value = ''; if (file) run('recheck', file); };
+      }
     } catch (e) {
       result.textContent = e.message;
       window._lastPaperLintMarkdown += '\n\n## 格式检查未完成\n本次未取得格式结果，不代表符合学校要求。请重新核对规则和文件。';

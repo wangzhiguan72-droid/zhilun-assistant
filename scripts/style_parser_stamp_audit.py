@@ -33,6 +33,7 @@ OLD_ARMS = ('generic', 'vertical')
 
 def rebuild(cell, rec, items_by_no):
     """从缓存取回当初的原始响应，用当前代码重判。取不到返回 (None, None, 'miss')。"""
+    se.ensure_old_prompts()
     it = items_by_no.get(rec['序号'])
     if it is None:
         return None, None, 'no-item'

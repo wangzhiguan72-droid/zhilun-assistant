@@ -426,145 +426,70 @@ check("端口被抢：捕获 OSError 不甩 traceback", True)
 check("端口被抢：给出可读提示", "无法绑定" in out, out[-300:])
 
 # ---------------------------------------------------------------------------
-# 6. v2.55 更新检查（check_update_notice / 双源 / 后台线程）
-# ---------------------------------------------------------------------------
-section("6. v2.55 更新检查")
+# 只认可已经发布并附带可用产物的版本。使用本地 HTTP 服务跑实际解析。
+section("6. 已发布版本更新提示")
+check("版本号按数字比较", dl._parse_version("v2.55.1") == (2, 55, 1))
+check("非法版本不参与比较", dl._parse_version("beta") == ())
 
-check("_parse_version: 'v2.55' → (2, 55)", dl._parse_version("v2.55") == (2, 55))
-check("_parse_version: '2.55.1' → (2, 55, 1)", dl._parse_version("2.55.1") == (2, 55, 1))
-check("_parse_version: 空串/垃圾 → ()（不比，不误报）",
-      dl._parse_version("") == () and dl._parse_version("beta") == (), "")
+tag = "v9.99"
+assets = [{"name": name, "state": "uploaded", "size": 128}
+          for name in ("Zhilun-Windows.exe", "SHA256SUMS.txt")]
+published = {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
+saved_sources = dl._UPDATE_SOURCES
+check("主源和备用源都是正式发布入口", saved_sources == (
+    ("https://api.github.com/repos/wangzhiguan72-droid/zhilun-assistant/releases/latest", "release_api"),
+    ("https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/latest/download/version.json",
+     "manifest"),
+))
 
-check("更新源仓库主人写对（wangzhiguan72-droid，防首版 mike84465 回归）",
-      all("wangzhiguan72-droid/zhilun-assistant" in u for u, _k in dl._UPDATE_SOURCES)
-      and "mike84465" not in "".join(u for u, _k in dl._UPDATE_SOURCES), str(dl._UPDATE_SOURCES))
-check("三源：Releases API 优先（实时+国内稳）→ jsdelivr → raw 兜底",
-      dl._UPDATE_SOURCES[0][1] == "release_api" and "api.github.com" in dl._UPDATE_SOURCES[0][0]
-      and "cdn.jsdelivr.net" in dl._UPDATE_SOURCES[1][0]
-      and "raw.githubusercontent.com" in dl._UPDATE_SOURCES[2][0], str(dl._UPDATE_SOURCES))
-check("提示文案带 Releases 直链", dl._UPDATE_RELEASES_URL.rstrip("/").endswith("/releases"),
-      dl._UPDATE_RELEASES_URL)
+from unittest.mock import patch
+
+# Users may have disabled startup checks. Exercise the enabled path first,
+# then explicitly verify the disabled path below.
+enabled_updates = patch.dict(os.environ, {"ZL_NO_UPDATE_CHECK": "0"})
+enabled_updates.start()
+
+def check_notice(payload, kind="release_api", status=200):
+    srv, port = make_server(payload, status=status)
+    try:
+        with patch.object(dl, "_UPDATE_SOURCES", [(f"http://127.0.0.1:{port}/release", kind)]):
+            return dl.check_update_notice()
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
-def _upd_server(ver_text: bytes, status: int = 200, kind: str = "version_py"):
-    srv, port = make_server(ver_text, status=status)
-    return srv, [(f"http://127.0.0.1:{port}/version.py", kind)]
-
-
-srv_n, src_new = _upd_server(b'APP_VERSION = "v9.99"\n')
-saved_upd = dl._UPDATE_SOURCES
-dl._UPDATE_SOURCES = tuple(src_new)
+note = check_notice(j(published))
+check("新版本指向对应标签", bool(note and f"/releases/tag/{tag}" in note), str(note))
+for label, changes in [
+        ("草稿", {"draft": True}), ("预发布", {"prerelease": True}),
+        ("无安装包", {"assets": []}), ("缺校验文件", {"assets": assets[:1]}),
+        ("未上传成功", {"assets": [assets[0], dict(assets[1], state="new")]}),
+        ("空安装包", {"assets": [dict(assets[0], size=0), assets[1]]}),
+        ("同版", {"tag_name": dl._local_version()}), ("旧版", {"tag_name": "v0.1"})]:
+    check(label + "静默", check_notice(j(dict(published, **changes))) is None)
+check("非法清单静默", check_notice(b'APP_VERSION = "v9.99"', "manifest") is None)
+check("异常响应静默", check_notice(b"missing", status=404) is None)
+srv_api, port_api = make_server(b"rate limit", status=403)
+srv_asset, port_asset = make_server(j({"version": tag}))
 try:
-    note = dl.check_update_notice()
-    check("远端更新（v9.99 > v2.55）→ 给出提示", bool(note) and "v9.99" in (note or ""), str(note))
-    check("提示里带 Releases 直链", note and dl._UPDATE_RELEASES_URL in note, str(note))
+    sources = [(f"http://127.0.0.1:{port_api}/latest", "release_api"),
+               (f"http://127.0.0.1:{port_asset}/version.json", "manifest")]
+    with patch.object(dl, "_UPDATE_SOURCES", sources):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            thread = dl._print_update_notice_async()
+            thread.join(timeout=10)
+        check("API限流后后台读取发行附件", tag in buf.getvalue() and thread.daemon)
 finally:
-    dl._UPDATE_SOURCES = saved_upd
-srv_n.shutdown()
+    for server in (srv_api, srv_asset):
+        server.shutdown()
+        server.server_close()
 
-srv_s, src_same = _upd_server(b'APP_VERSION = "v2.55"\n')
-dl._UPDATE_SOURCES = tuple(src_same)
-try:
-    check("远端同版 → None", dl.check_update_notice() is None)
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-srv_s.shutdown()
+with patch.dict(os.environ, {"ZL_NO_UPDATE_CHECK": "1"}), patch.object(dl, "_fetch_remote_version") as fetch:
+    check("禁用更新时不发请求", dl.check_update_notice() is None and not fetch.called)
+enabled_updates.stop()
 
-srv_o, src_old = _upd_server(b'APP_VERSION = "v2.53"\n')
-dl._UPDATE_SOURCES = tuple(src_old)
-try:
-    check("远端更旧 → None", dl.check_update_notice() is None)
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-srv_o.shutdown()
-
-srv_g, src_garbage = _upd_server(b"404 page not found-ish garbage", status=404)
-dl._UPDATE_SOURCES = tuple(src_garbage)
-try:
-    check("源 404 / 解析不出版本 → None（静默）", dl.check_update_notice() is None)
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-srv_g.shutdown()
-
-# 双源回退：第一家 500，第二家给新版 → 仍能拿到提示
-srv_bad, src_bad = _upd_server(b"boom", status=500)
-srv_good, src_good = _upd_server(b'APP_VERSION = "v9.99"\n')
-dl._UPDATE_SOURCES = (src_bad[0], src_good[0])
-try:
-    note = dl.check_update_notice()
-    check("第一家挂、第二家活 → 回退成功仍提示", bool(note) and "v9.99" in (note or ""), str(note))
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-    srv_bad.shutdown()
-    srv_good.shutdown()
-
-# release_api 源：JSON tag_name 解析（三源之首的真实形态）
-srv_api, src_api = _upd_server(b'{"tag_name": "v9.99", "name": "whatever"}', kind="release_api")
-dl._UPDATE_SOURCES = tuple(src_api)
-try:
-    note = dl.check_update_notice()
-    check("release_api 源：解析 tag_name 出提示", bool(note) and "v9.99" in (note or ""), str(note))
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-srv_api.shutdown()
-
-# 三源链回退：api 500 → version_py 活
-srv_api2, src_api2 = _upd_server(b"rate limit", status=500, kind="release_api")
-srv_py2, src_py2 = _upd_server(b'APP_VERSION = "v9.99"\n')
-dl._UPDATE_SOURCES = (src_api2[0], src_py2[0])
-try:
-    note = dl.check_update_notice()
-    check("api 挂 → version_py 接管", bool(note) and "v9.99" in (note or ""), str(note))
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-    srv_api2.shutdown()
-    srv_py2.shutdown()
-
-# release_api 垃圾 JSON（非对象/无 tag_name）→ 跳下一源不崩
-srv_gj, src_gj = _upd_server(b'"just a string"', kind="release_api")
-srv_py3, src_py3 = _upd_server(b'APP_VERSION = "v9.99"\n')
-dl._UPDATE_SOURCES = (src_gj[0], src_py3[0])
-try:
-    note = dl.check_update_notice()
-    check("api 返回非对象 → 跳过不崩并落到 version_py", bool(note) and "v9.99" in (note or ""), str(note))
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-    srv_gj.shutdown()
-    srv_py3.shutdown()
-
-# 环境变量关闭：源不可达也必须秒回 None（说明根本没发请求）
-saved_zl = os.environ.get("ZL_NO_UPDATE_CHECK")
-os.environ["ZL_NO_UPDATE_CHECK"] = "1"
-try:
-    t0 = time.time()
-    dl._UPDATE_SOURCES = ("http://127.0.0.1:9/never",)
-    val = dl.check_update_notice()
-    dt = time.time() - t0
-    check("ZL_NO_UPDATE_CHECK=1 → None 且不发请求（<0.2s）",
-          val is None and dt < 0.2, f"val={val} dt={dt:.3f}s")
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-    if saved_zl is None:
-        os.environ.pop("ZL_NO_UPDATE_CHECK", None)
-    else:
-        os.environ["ZL_NO_UPDATE_CHECK"] = saved_zl
-
-# 后台线程路径：新版提示最终要打到控制台（join 后断言，不赌时序）
-srv_a, src_async = _upd_server(b'APP_VERSION = "v9.99"\n')
-dl._UPDATE_SOURCES = tuple(src_async)
-buf_a = io.StringIO()
-try:
-    with contextlib.redirect_stdout(buf_a):
-        _print_t = dl._print_update_notice_async()
-        _print_t.join(timeout=10)
-finally:
-    dl._UPDATE_SOURCES = saved_upd
-    srv_a.shutdown()
-check("_print_update_notice_async：提示打到了控制台", "v9.99" in buf_a.getvalue(),
-      buf_a.getvalue()[:200])
-check("更新线程是 daemon（主程序退出不被拖着）", _print_t.daemon is True)
-
-# ---------------------------------------------------------------------------
 out_txt = "\n".join(_LINES)
 sys.stdout.buffer.write(out_txt.encode("utf-8"))
 sys.stdout.buffer.write(

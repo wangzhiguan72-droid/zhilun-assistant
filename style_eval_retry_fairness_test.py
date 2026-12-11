@@ -33,6 +33,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts'))
 
 import style_eval as se  # noqa: E402
+if not se.R6.exists():
+    se.SYSTEM_GENERIC = 'test generic system'
+    se.SYSTEM_VERTICAL = 'test vertical system'
+    se.TEMPLATE = '{reasons}\n{excerpt}'
 
 BASE = Path(__file__).resolve().parent
 TMP = BASE / '_retry_fairness_test_tmp'

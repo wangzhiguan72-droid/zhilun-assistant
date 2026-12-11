@@ -79,7 +79,7 @@ jobs:
           # 丢一半也不响。新增探针后请同步维护下面的 EXPECTED 清单。
           fail=0
           ran=0
-          EXPECTED_PROBES="ai_audit byok_fields datacheck defense_export image_audit method_label paper_lint review_share wizard_integrity"
+          EXPECTED_PROBES="ai_audit byok_fields datacheck defense_export doi_checks image_audit method_label paper_lint review_share wizard_integrity word_revision"
           for name in $EXPECTED_PROBES; do
             if [ ! -f "_syntaxcheck/${name}_probe.js" ]; then
               echo "::error::基准探针丢失：_syntaxcheck/${name}_probe.js 不存在（该文件历史上丢过两次）"

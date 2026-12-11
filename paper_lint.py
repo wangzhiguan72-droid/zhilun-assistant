@@ -806,6 +806,7 @@ def lint_paper(text: str, source: str = "docx", current_year: int | None = None)
                      "cite_style": i_cite["style"], "cite_style_label": _STYLE_LABEL[i_cite["style"]],
                      "figures": i_fig["figures"], "tables": i_fig["tables"], **i_str},
         "findings": findings, "headline": headline, "notes": notes, "scope": SCOPE,
+        "reference_entries": [{"num": entry["num"], "raw": entry["raw"]} for entry in parsed["entries"]],
         "stats": {k: stats[k] for k in ("alpha", "one_tailed_declared", "summary", "summary_text", "items",
                                         "method_note", "disclaimer")},
         "disclaimer": DISCLAIMER,

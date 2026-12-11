@@ -1317,6 +1317,12 @@
       <div class="run-btn">
         <button class="primary" id="checkBtn" disabled style="min-width: 200px;">开始核查</button>
       </div>
+      <details id="regressionDemo">
+        <summary>用合成论文和配套数据演示本地复算</summary>
+        <p><a href="/api/sample_paper/sample_regression_paper.md" download>下载示例论文</a> ·
+        <a href="/api/sample/sample_regression_data.csv" download>下载配套数据</a></p>
+        <div id="regressionDemoResult" aria-live="polite" style="white-space:pre-wrap"></div>
+      </details>
 
       <!-- v0.4 用户指令输入 -->
       <div class="directive-box">
@@ -3073,6 +3079,8 @@
       const vColor = { '真': '#dc2626', '假': '#16a34a', '存疑': '#d97706' };
       const srcName = {
         local_gate: '本地豁免门', section_gate: '模型识别段落类型',
+        quote_boundary: '引语边界待核对', soft_signal_truncated: '摘录截断，文风线索不足',
+        soft_signal_cleared: '已排除仅由密度提示的问题',
         disciplinary: '学科惯例维度', unparseable: '模型输出无法解析',
         local_only: '未启用模型（纯本地）', soft_signal_only: '方法/结果段仅密度型信号',
         contradiction: '判词与理由矛盾', no_local_evidence: '本地无作者可控证据',
@@ -3225,6 +3233,7 @@
           <div style="margin-top:8px; font-size:11.5px; color:var(--c-muted);">${escapeHtml(d.disclaimer || '')} ${escapeHtml((d.stats && d.stats.disclaimer) || '')}</div>
         </div>`;
       window._lastPaperLintMarkdown = d.markdown || '';
+      if (d.reference_entries?.length) window.showDoiChecks($('paperLintResult'), d.reference_entries);
       if (schoolSnapshot && window.SchoolRules) await SchoolRules.check(f, schoolSnapshot);
       if (window._lastPaperLintMarkdown) $('paperLintExportBtn').style.display = '';
       if (window.ZhilunGuide) ZhilunGuide.record('paper_result');
@@ -3616,6 +3625,28 @@
   }
   bindDrop('drop-paper', 'paperInput', 'paperFile', 'paperStatus', '论文');
   bindDrop('drop-data', 'dataInput', 'dataFile', 'dataStatus', '数据');
+  $('regressionDemo').addEventListener('toggle', async function () {
+    if (!this.open || this.dataset.state) return;
+    this.dataset.state = 'loading';
+    const target = $('regressionDemoResult');
+    target.textContent = '正在使用示例数据复算…';
+    try {
+      const response = await fetch('/api/sample_regression_evidence');
+      if (!response.ok) throw new Error();
+      const d = await response.json();
+      target.textContent = [
+        '论文第三节原句：' + d.sentence,
+        '因变量：' + d.outcome + '。自变量：' + d.predictors.join('、') + '。',
+        '样本：共 ' + d.total + ' 行，排除上述列有缺失的 ' + (d.total - d.used) + ' 行，实际纳入 ' + d.used + ' 行。',
+        '本地 OLS 复算：R² = ' + d.r2.toFixed(4) + '，调整 R² = ' + d.adjusted.toFixed(4) + '。',
+        '请回到示例论文第三节，分别核对两种 R²。'
+      ].join('\n');
+      this.dataset.state = 'done';
+    } catch {
+      delete this.dataset.state;
+      target.textContent = '复算未完成，请收起后重新展开。';
+    }
+  });
   // v1.5：指令框学术红线实时扫描
   bindDirectiveRedLine();
 
@@ -5127,6 +5158,7 @@
 
 <script src="/static/task_guide.js"></script>
 <script src="/static/school_rules_ui.js"></script>
+<script src="/static/doi_checks.js"></script>
 <script src="/static/model_settings_ui.js"></script>
 <script src="/static/task_help.js"></script>
 </body>

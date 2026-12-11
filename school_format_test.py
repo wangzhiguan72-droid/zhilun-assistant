@@ -80,6 +80,61 @@ class SchoolFormatTest(unittest.TestCase):
             data["requirements"] = (io.BytesIO(self.requirement), "school.txt")
         return self.client.post("/api/format_check", data=data)
 
+    def test_download_and_recheck_after_edits(self):
+        old = docx_fixture(inherited=False, size=14)
+        profile = self.profile([rule("font_size_pt", 12, source="custom")])
+        def post(action, raw):
+            args = {"action": action, "paper": (io.BytesIO(raw), "current.docx"),
+                    "profile": json.dumps(profile)}
+            if action == "recheck":
+                args["original"] = (io.BytesIO(old), "original.docx")
+            return self.client.post("/api/format_check", data=args)
+        annotated = post("annotate", old)
+        self.assertEqual(annotated.status_code, 200)
+        doc = Document(io.BytesIO(annotated.data))
+        self.assertEqual(len(doc.comments), 1)
+        self.assertIn("自定义规则", next(iter(doc.comments)).text)
+        self.assertEqual(post("recheck", annotated.data).json["recheck"][0]["status"], "remaining")
+        para = doc.paragraphs[2]
+        para.insert_paragraph_before("新增说明。")
+        para.runs[0].font.size = Pt(12)
+        def statuses():
+            out = io.BytesIO()
+            doc.save(out)
+            return [r["status"] for r in post("recheck", out.getvalue()).json["recheck"]]
+        self.assertEqual(statuses(), ["fixed", "remaining"])
+        para.insert_paragraph_before(para.text)
+        self.assertEqual(statuses(), ["uncertain", "uncertain"])
+        deleted = Document(io.BytesIO(old))
+        p = deleted.paragraphs[2]._p
+        p.getparent().remove(p)
+        out = io.BytesIO()
+        deleted.save(out)
+        self.assertTrue(all(r["status"] == "uncertain" for r in post("recheck", out.getvalue()).json["recheck"]))
+
+    def test_recheck_split_and_merged_runs(self):
+        original = docx_fixture(inherited=False, size=14)
+        doc = Document(io.BytesIO(original))
+        para = doc.paragraphs[2]
+        text = para.text
+        para.clear()
+        para.add_run(text[:3]).font.size = Pt(12)
+        para.add_run(text[3:]).font.size = Pt(14)
+        def recheck():
+            revised = io.BytesIO()
+            doc.save(revised)
+            revised.seek(0)
+            response = self.client.post("/api/format_check", data={
+                "profile": json.dumps(self.profile([rule("font_size_pt", 12, source="custom")])),
+                "action": "recheck", "original": (io.BytesIO(original), "old.docx"),
+                "paper": (revised, "new.docx")})
+            self.assertEqual(response.status_code, 200)
+            return [row["status"] for row in response.json["recheck"]]
+        self.assertEqual(recheck(), ["remaining", "remaining"])
+        para.clear()
+        para.add_run(text).font.size = Pt(12)
+        self.assertEqual(recheck(), ["fixed", "fixed"])
+
     def test_inherited_mixed_font_size_line_indent_and_margin(self):
         rules = [rule("east_asia_font", "宋体", sha=self.sha, quote="Body font: Song"),
                  rule("latin_font", "Times New Roman", source="custom"),

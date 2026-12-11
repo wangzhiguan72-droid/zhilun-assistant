@@ -97,6 +97,7 @@ LIVE_ARGS = {"multimodal_test": ["--live"]}
 KEY_ENV = ("SILICONFLOW_API_KEY", "ZHIPU_API_KEY")
 
 TESTS = [t for t in TESTS if t not in LIVE_SUITES]
+PRIVATE_FIXTURE_SUITES = {"multi_paper_test", "pdf_paper_test"}
 
 # 打包链路验证脚本（慢：要真启动 exe，约 30–60 秒）—— 路径见上方 EXE_E2E / EXE_PATH
 
@@ -245,8 +246,11 @@ def main():
                     help="把需要真 Key / --live 的段落也纳入范围（缺 Key 则记未执行）")
     ap.add_argument("--no-server", action="store_true",
                     help="不起共享服务（依赖服务的套件会记未执行，不会报绿）")
+    ap.add_argument("--public-fixtures", action="store_true",
+                    help="发布环境：声明排除版权论文回放，运行公开合成 PDF 冒烟")
     ap.add_argument("--port", type=int, default=5000, help="共享服务端口")
     args = ap.parse_args()
+    suites = [t for t in TESTS if not (args.public_fixtures and t in PRIVATE_FIXTURE_SUITES)]
 
     do_unit = args.only != "exe"
     do_exe = (not args.fast) and (args.only != "unit")
@@ -280,9 +284,9 @@ def main():
 
     if do_unit:
         out.append("=" * 74)
-        out.append("单元测试（%d 套件）" % len(TESTS))
+        out.append("单元测试（%d 套件）" % len(suites))
         out.append("=" * 74)
-        for t in TESTS:
+        for t in suites:
             sargs = LIVE_ARGS.get(t, []) if args.live else []
             rc, summary, secs, txt = run_suite(t, args=sargs)
             has_skip = "[SKIP]" in txt
@@ -315,6 +319,19 @@ def main():
             out.append("")
             out.append("(~ = 范围内未真正执行：%s)" % ", ".join(not_run))
 
+        if args.public_fixtures:
+            rc, summary, secs, txt = run_suite("scripts/public_pdf_smoke", retry=False)
+            name = "public_pdf_smoke"
+            if rc != 0 or "[SKIP]" in txt:
+                failed.append(name)
+                logs[name] = txt
+            out.append("%s%-26s rc=%-4d %-30s %5.1fs" % (
+                "  " if rc == 0 else "!! ", name, rc, summary, secs))
+            print(out[-1], flush=True)
+            flush_summary()
+            out.append("发布模式范围外（版权论文仅在本地回放）：%s" %
+                       ", ".join(sorted(PRIVATE_FIXTURE_SUITES)))
+
     # exe 端到端自己占 5000，必须先让出端口
     if srv is not None:
         srv.stop()
@@ -341,7 +358,7 @@ def main():
     out.append("=" * 74)
     if failed:
         out.append("结果：%d 套件失败 → %s" % (len(failed), ", ".join(failed)))
-    elif do_unit and not TESTS:
+    elif do_unit and not suites:
         # 一个套件都没发现 ≠ 全通过。宁可红，也不能给假绿。
         out.append("结果：未发现任何单元测试套件（ROOT=%s）—— 检查根目录查找是否跑偏" % ROOT)
         failed.append("<no-suites>")
@@ -350,8 +367,9 @@ def main():
                    % (len(not_run), ", ".join(not_run)))
         out.append("      已执行的套件无失败 · 耗时 %.0fs" % elapsed)
     else:
+        suite_count = (len(suites) + int(args.public_fixtures)) if do_unit else 0
         out.append("结果：范围内全部执行且通过（%d 套件）· 耗时 %.0fs"
-                   % (len(TESTS) + (1 if do_exe else 0), elapsed))
+                   % (suite_count + int(do_exe), elapsed))
     if excluded:
         out.append("范围外（已声明，未执行）：%s —— 需真 Key 或 --live"
                    % ", ".join(excluded))

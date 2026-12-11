@@ -1,0 +1,129 @@
+name: Verified Windows release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+      no_proxy: '127.0.0.1,localhost'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Verify release tag and source version
+        shell: pwsh
+        run: |
+          $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v[0-9]+(\.[0-9]+)*$') { throw "Invalid release tag $tag" }
+          if ($LASTEXITCODE -ne 0 -or $version.Trim() -cne $tag) {
+            throw "Release tag $tag must equal version.py APP_VERSION ($version)"
+          }
+          $tagCommit = git rev-list -n 1 $tag
+          $headCommit = git rev-parse HEAD
+          if ($tagCommit -cne $headCommit) { throw 'Checked-out commit differs from release tag' }
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw 'pip upgrade failed' }
+          python -m pip install -r requirements.txt pyinstaller pillow pystray
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+
+      - name: Check tracked release sources
+        shell: pwsh
+        run: |
+          python scripts/secrets_scan.py
+          if ($LASTEXITCODE -ne 0) { throw 'Secret scan failed' }
+          python scripts/privacy_gate.py --all
+          if ($LASTEXITCODE -ne 0) { throw 'Privacy check failed' }
+
+      - name: Build fresh Windows executable
+        shell: pwsh
+        run: |
+          python build_desktop.py
+          if ($LASTEXITCODE -ne 0) { throw 'Executable build failed' }
+          if (-not (Test-Path -LiteralPath 'dist/智论助手.exe')) { throw 'Executable missing' }
+
+      - name: Verify this build with the public regression suite
+        shell: pwsh
+        run: |
+          python scripts/regress_run.py --public-fixtures
+          if ($LASTEXITCODE -ne 0) { throw 'Regression or exe end-to-end verification failed' }
+
+      - name: Prepare stable release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item -LiteralPath 'dist/智论助手.exe' -Destination 'release-assets/Zhilun-Windows.exe'
+          $hash = (Get-FileHash -LiteralPath 'release-assets/Zhilun-Windows.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText('release-assets/SHA256SUMS.txt', "$hash  Zhilun-Windows.exe`n", [System.Text.UTF8Encoding]::new($false))
+          $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
+          if ($LASTEXITCODE -ne 0) { throw 'Version lookup failed' }
+          $manifest = @{ version = $version.Trim() } | ConvertTo-Json -Compress
+          [System.IO.File]::WriteAllText('release-assets/version.json', "$manifest`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Create or reuse draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $release = gh release view $tag --json isDraft,tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $existing = $release | ConvertFrom-Json
+            if (-not $existing.isDraft) { throw "Release $tag is already public; refusing to replace published assets" }
+          } else {
+            gh release create $tag --draft --title $tag --generate-notes --verify-tag
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create draft release' }
+          }
+          gh release upload $tag release-assets/Zhilun-Windows.exe release-assets/SHA256SUMS.txt release-assets/version.json --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Asset upload failed; release remains a draft' }
+
+      - name: Verify uploaded assets and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $release = gh release view $tag --json isDraft,assets,tagName | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $release.isDraft -or $release.tagName -cne $tag) {
+            throw 'Release metadata verification failed'
+          }
+          if (@($release.assets).Count -ne 3) { throw 'Draft contains unexpected release assets' }
+          foreach ($name in @('Zhilun-Windows.exe', 'SHA256SUMS.txt', 'version.json')) {
+            $asset = @($release.assets | Where-Object { $_.name -ceq $name })
+            $local = Get-Item -LiteralPath "release-assets/$name"
+            if ($asset.Count -ne 1 -or $asset[0].size -ne $local.Length) {
+              throw "Uploaded asset $name is missing or has a different size"
+            }
+          }
+          New-Item -ItemType Directory -Force -Path _release-verify | Out-Null
+          gh release download $tag --dir _release-verify --pattern 'Zhilun-Windows.exe' --pattern 'SHA256SUMS.txt' --pattern 'version.json'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download draft assets for verification' }
+          foreach ($name in @('Zhilun-Windows.exe', 'SHA256SUMS.txt', 'version.json')) {
+            $localHash = (Get-FileHash -LiteralPath "release-assets/$name" -Algorithm SHA256).Hash
+            $remoteHash = (Get-FileHash -LiteralPath "_release-verify/$name" -Algorithm SHA256).Hash
+            if ($localHash -cne $remoteHash) { throw "Uploaded asset $name failed SHA256 verification" }
+          }
+          gh release edit $tag --draft=false
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish verified release' }

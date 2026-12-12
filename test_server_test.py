@@ -50,6 +50,7 @@ class EnvTest(unittest.TestCase):
         self.assertEqual(env["RATE_LIMIT_DISABLE"], "1")
         self.assertEqual(env["HOST"], "127.0.0.1", "不得绑 0.0.0.0 暴露到局域网")
         self.assertEqual(env["DEBUG"], "0")
+        self.assertEqual(env["WEB_CONCURRENCY"], "1", "上传和分析须共享同一进程内的会话")
         self.assertEqual(env["PYTHONUNBUFFERED"], "1")
 
     def test_does_not_mutate_parent_env(self):

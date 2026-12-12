@@ -34,14 +34,21 @@
 
 ## 三、重新打包
 
-```bash
-# 在项目根目录，用项目自带的 .venv
+要复现 Windows 发布环境，请在独立的干净源码目录使用 **64 位 Python 3.12.10**。保留日常开发用的虚拟环境和已有的 `dist` 产物。先确认 `python --version`，再依次执行以下命令。
+
+```powershell
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements-windows-build.txt
+.venv/Scripts/python.exe -m pip check
 .venv/Scripts/python.exe build_desktop.py
+.venv/Scripts/python.exe scripts/regress_run.py --public-fixtures
 ```
 
-流程：**预检清单** → 生成图标 → PyInstaller 打包 → 校验产物，产物落在 `dist/智论助手.exe`。
+产物在 `dist/智论助手.exe`。发布依赖清单包含通用的 `requirements.txt`，并固定 Windows 打包工具、运行库和间接依赖版本。升级时从全新虚拟环境重新导出版本清单，保留第一行依赖引用，并复跑打包和公开数据回归。
 
 ### 正式发布与下载校验
+
+推送到 `main` 或在 Actions 手动运行 **Verified Windows release** 时，任务只构建和验证，不创建或修改 Release。回归失败时，在该次运行的 Artifacts 中打开 `windows-diagnostics-*`，先查 `_tmp_reg.txt` 定位套件，再看 `_regress_*.log`。exe 检查失败时会记录启动退出码或健康检查超时，以及控制台末尾输出。诊断附件保留 7 天。
 
 维护者推送与 `version.py` 中 `APP_VERSION` 一致的版本标签后，Windows 发布任务会重新构建，运行公开数据回归，并从启动后的 exe 页面核对版本。公开环境用合成 PDF 验证论文上传和文本提取，两套依赖本机版权论文的回放仍由本地全量回归执行。通过后，任务向草稿上传安装包、校验文件和版本清单，再下载这三个附件逐一对比 SHA256。全部一致才公开。上传中断可以重新运行该标签的任务，已公开的同标签版本受到保护。[发布工作流](.github/workflows/release.yml)
 
@@ -95,14 +102,14 @@ Get-Content .\SHA256SUMS.txt
 # 单独跑
 .venv/Scripts/python.exe scripts/exe_e2e.py
 
-# 或走统一回归入口（推荐：顺带把 24 个单元测试也跑了）
+# 或走统一回归入口，包含本地论文夹具
 .venv/Scripts/python.exe scripts/regress_run.py
 ```
 
 覆盖：启动就绪 → 首页 → 上传 → 数据体检 → 清洗副本 → T 检验 → 方法知识图谱
 → 论文核查（含表格交叉核查）→ 流水线阶段 → 答辩准备包 → 示例数据 → 门禁零干扰。
 
-全绿（`exe 端到端 12 通过 / 0 失败`）才建议发给同学。
+确认输出包含 `exe 端到端` 的汇总、通过数大于零且失败数为零。检查会逐字节比对关键前端资源，也会用合成参考文献核对 DOI 查重所需的条目编号和原文。
 
 > `scripts/regress_run.py` 默认已经把 exe 验证包含在内。
 > 改完普通代码想快点跑，加 `--fast` 跳过；只验打包链路用 `--only exe`。

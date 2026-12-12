@@ -7,7 +7,7 @@
     93.9MB 的包双击闪退，单测当时是全绿的）。所以把打包链路验证也收进来。
 
 v2.62 起的两条硬规矩：
-    1. **自己起服务**：9 个套件走真实 HTTP。以前没服务时它们 rc=2 或静默 SKIP，
+    1. **自己起服务**：部分套件走真实 HTTP。以前没服务时它们 rc=2 或静默 SKIP，
        runner 记成「环境未就绪，已忽略」，最后照样打印「全部通过」——
        测试没跑 ≠ 测试通过。现在 runner 起一个干净的服务实例（无凭据、限流关），
        这些套件必须真的执行；起不来就明确报「未执行」并返回 2，绝不报绿。
@@ -19,7 +19,7 @@ v2.62 起的两条硬规矩：
     .venv/Scripts/python.exe scripts/regress_run.py --fast     # 只跑单元测试（跳过 exe 验证）
     .venv/Scripts/python.exe scripts/regress_run.py --only exe # 只跑 exe 验证
     .venv/Scripts/python.exe scripts/regress_run.py --live     # 把真 Key 段落也纳入范围
-    .venv/Scripts/python.exe scripts/regress_run.py --no-server # 不起服务（那 9 个套件会记未执行）
+    .venv/Scripts/python.exe scripts/regress_run.py --no-server # 不起服务（相关套件会记未执行）
 
 退出码：
     0 = 范围内全部执行且通过
@@ -186,8 +186,8 @@ def _run_once(name: str, timeout: int, args=()):
     if m:
         passed, failed = int(m[-1][0]), int(m[-1][1])
         summary = "%s 通过 / %s 失败%s" % (passed, failed, skip_note)
-        # 大多数套件会打印「合计 N 项」，据此判断用例是否跑全
-        tot = re.findall(r"合计\s*(\d+)", txt)
+        # 「合计 0 条误报」和「合计 N 通过 / M 失败」都不是计划用例数。
+        tot = re.findall(r"合计\s*(\d+)\s*项", txt)
         if tot and (passed + failed) != int(tot[-1]):
             summary += "  ⚠ 应有 %s 项，只跑了 %d 项（多半是服务未就绪）" % (
                 tot[-1], passed + failed)
@@ -212,8 +212,9 @@ def run_exe_e2e(timeout: int = 600):
         r = subprocess.run([PY, "-u", EXE_E2E],
                            cwd=str(ROOT), capture_output=True, timeout=timeout,
                            env=_child_env())
-    except subprocess.TimeoutExpired:
-        return -1, "TIMEOUT(%ds)" % timeout, time.time() - t0, ""
+    except subprocess.TimeoutExpired as e:
+        return -1, "TIMEOUT(%ds)" % timeout, time.time() - t0, _decode(
+            (e.stdout or b"") + (e.stderr or b""))
     except Exception as e:  # noqa: BLE001
         return -2, "ERROR %s" % e, time.time() - t0, ""
 
@@ -221,10 +222,12 @@ def run_exe_e2e(timeout: int = 600):
     m = re.findall(r"exe 端到端：(\d+)\s*通过\s*/\s*(\d+)\s*失败", txt)
     if m:
         summary = "exe 端到端 %s 通过 / %s 失败" % (m[-1][0], m[-1][1])
-    elif r.returncode == 2:
-        summary = "环境未就绪（缺 exe 或依赖）"
+        if r.returncode == 0 and (int(m[-1][0]) == 0 or int(m[-1][1]) != 0):
+            return 1, summary, time.time() - t0, txt
     else:
-        summary = "OK" if r.returncode == 0 else "NONZERO(rc=%d)" % r.returncode
+        failure = next((line.strip() for line in txt.splitlines() if "[FAIL]" in line), "")
+        summary = failure or "缺少端到端完成标记 (rc=%d)" % r.returncode
+        return r.returncode or 1, summary, time.time() - t0, txt
     return r.returncode, summary, time.time() - t0, txt
 
 
@@ -274,7 +277,8 @@ def main():
         srv = TestServer(port=args.port, root=ROOT)
         try:
             srv.start()
-            out.append("共享服务：%s（无凭据、限流已关、日志 _test_server.log）" % srv.base)
+            os.environ["ZHILUN_TEST_BASE"] = srv.base
+            out.append("共享服务：%s（无凭据、限流已关、日志 %s）" % (srv.base, srv.log.name))
         except RuntimeError as e:
             srv_error = str(e)
             srv = None
@@ -288,7 +292,11 @@ def main():
         out.append("=" * 74)
         for t in suites:
             sargs = LIVE_ARGS.get(t, []) if args.live else []
-            rc, summary, secs, txt = run_suite(t, args=sargs)
+            if t in SERVER_SUITES and srv is None:
+                # 禁止端口冲突时把夹具发给碰巧在该端口运行的其他服务。
+                rc, summary, secs, txt = 2, "共享服务未启动", 0.0, srv_error or "--no-server"
+            else:
+                rc, summary, secs, txt = run_suite(t, args=sargs)
             has_skip = "[SKIP]" in txt
             if rc == 0 and has_skip and t in KEY_GATED and not args.live:
                 mark = "- "      # 声明式排除：范围外，写出来但不算失败
@@ -301,7 +309,7 @@ def main():
             else:
                 mark = "!! "
                 failed.append(t)
-            if rc not in (0, 2) or has_skip:
+            if rc != 0 or has_skip:
                 logs[t] = txt
             line = "%s%-26s rc=%-4d %-30s %5.1fs" % (mark, t, rc, summary, secs)
             out.append(line)
@@ -346,9 +354,11 @@ def main():
         mark = "  " if rc == 0 else ("~ " if rc == 2 else "!! ")
         if rc not in (0, 2):
             failed.append(EXE_E2E)
-            logs[EXE_E2E] = txt
         elif rc == 2:
             not_run.append(EXE_E2E)
+        if rc != 0:
+            logs[EXE_E2E] = txt or summary
+            print(logs[EXE_E2E][-4000:], flush=True)
         line = "%s%-26s rc=%-4d %-30s %5.1fs" % (mark, EXE_E2E, rc, summary, secs)
         out.append(line)
         print(line, flush=True)

@@ -7,6 +7,7 @@
 跑法：.venv/Scripts/python.exe regression_test.py
 """
 import json
+import os
 import sys
 import tempfile
 import urllib.request
@@ -164,7 +165,7 @@ res5 = run_wilcoxon(pd.DataFrame({"pre": pre, "post": pre + rng.normal(2, 3, 60)
 check("wilcoxon 仍正常", res5["method"] == "wilcoxon" and "p" in res5["summary"])
 
 # ============ 6. HTTP 契约层（服务器在线才跑） ============
-BASE = "http://127.0.0.1:5000"
+BASE = os.environ.get("ZHILUN_TEST_BASE", "http://127.0.0.1:5000").rstrip("/")
 
 
 def post_json(path, payload):

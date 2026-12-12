@@ -28,6 +28,7 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -285,6 +286,17 @@ finally:
 # 5. main() 的三条路径
 # ---------------------------------------------------------------------------
 section("5. main() 路径")
+
+# 英文 Windows 重定向到管道时，旧启动器在打印中文标题时就退出了。
+probe = subprocess.run(
+    [sys.executable, "-c", "import desktop_launcher as d; "
+     "d.is_our_app=lambda port: True; d.webbrowser.open=lambda url: None; d.main()"],
+    cwd=os.path.dirname(os.path.abspath(__file__)),
+    env=dict(os.environ, PYTHONIOENCODING="cp1252:strict", ZL_NO_UPDATE_CHECK="1"),
+    capture_output=True, timeout=20)
+check("cp1252 管道可读取完整 UTF-8 启动信息",
+      probe.returncode == 0 and "[复用]".encode() in probe.stdout,
+      repr(probe.stderr[-240:]))
 
 
 class FakeApp:

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """回归用的共享 Flask 服务夹具。
 
-为什么需要它：9 个套件（methods / paper_check / regression / regression_audit /
+为什么需要它：8 个套件（methods / paper_check / regression / regression_audit /
 smoke / ai_audit / defense_pack / table_cross 的端到端段）走**真实 HTTP**，
 不是 test_client。服务没起时它们要么 rc=2、要么静默 [SKIP]，而 runner 把这些
 当成「环境未就绪，已忽略」，最后照样打印「全部通过」——测试没跑 ≠ 测试通过。
@@ -54,6 +54,9 @@ def child_env(port: int) -> dict:
         "PORT": str(port),
         "HOST": "127.0.0.1",
         "DEBUG": "0",
+        # Linux 的 gunicorn 默认启两个进程。上传文件只在进程内存里，
+        # 后续请求被另一个 worker 接到就会误报「会话已过期」。
+        "WEB_CONCURRENCY": "1",
         "NO_PROXY": "127.0.0.1,localhost,::1",
         "RATE_LIMIT_DISABLE": "1",
         "PYTHONIOENCODING": "utf-8",

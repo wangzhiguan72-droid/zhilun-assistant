@@ -506,10 +506,11 @@ try:
     if _has_httpx2:
         try:
             httpx2.Client(trust_env=True).close()
-            check('引信存在：原始 NO_PROXY 确实让 httpx2 崩', False,
-                  '竟没崩——上游可能已修，此测试需重新评估')
+            # 上游可能已接受方括号 IPv6。兼容性以本项目的归一化结果为准，
+            # 不要求当前安装的 httpx2 必须复现历史错误。
+            print('  [INFO] 原始 NO_PROXY 已被当前 httpx2 接受')
         except Exception as _e:
-            check('引信存在：原始 NO_PROXY 确实让 httpx2 崩',
+            check('原始 NO_PROXY 只触发已知的旧解析错误',
                   'Invalid port' in repr(_e), repr(_e)[:80])
 
     _normalize_no_proxy()

@@ -152,6 +152,7 @@ def test_live_parity():
     env = dict(os.environ)
     env["PORT"] = str(PORT)
     env["HOST"] = "127.0.0.1"
+    env["WEB_CONCURRENCY"] = "1"  # 上传会话只在当前服务进程中可用
     env["NO_PROXY"] = "127.0.0.1,localhost"
     env["RATE_LIMIT_DISABLE"] = "1"
 

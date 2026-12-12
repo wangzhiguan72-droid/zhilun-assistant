@@ -103,62 +103,27 @@ jobs:
           fi
           exit $fail
 
-      - name: Start Flask server (background)
-        shell: bash
-        run: |
-          # debug=False + use_reloader=False：reloader 子进程会在 shell 退出时被回收
-          python app.py > server.log 2>&1 &
-          for i in $(seq 1 30); do
-            if python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:5000/health',timeout=2); sys.exit(0)" 2>/dev/null; then
-              echo "server ready after ${i}s"; break
-            fi
-            sleep 1
-          done
-
       - name: Run test suites
         shell: bash
         run: |
-          # 自动发现套件，避免手工清单随新增文件而漂移（本项目已因此漏跑过测试）。
-          # 真调外部 API 的脚本由白名单明确排除。
-          # 注意：wsgi_test 会自己起 waitress 子进程（本机端口），不依赖外部服务，
-          #       故**必须留在 CI 里**——它守护的是 H5 部署契约。
-          LIVE_SUITES="llm_cache_test prefix_cache_test zhipu_cache_test kimi_mimo_live_test"
-          fail=0
-          ran=0
-          for path in *_test.py; do
-            t="${path%%.py}"
-            skip=""
-            for live in $LIVE_SUITES; do
-              [ "$t" = "$live" ] && skip=1
-            done
-            # 以 --live 为门槛的脚本在 CI 里会自行 SKIP，跑它也无害；这里仍显式排除，
-            # 避免有人误删 --live 门槛后 CI 开始烧额度。
-            if [ -n "$skip" ]; then
-              echo "SKIP (真调外部 API) $t"
-              continue
-            fi
-            echo "───────── $t ─────────"
-            if python -u "$path"; then
-              echo "PASS $t"
-              ran=$((ran+1))
-            else
-              echo "::error::$t 失败"
-              fail=1
-            fi
-          done
-          echo "共运行 $ran 个套件"
-          if [ "$ran" -lt 30 ]; then
-            echo "::error::运行套件数异常偏少（$ran），疑似发现逻辑失效"
+          # 共用回归入口会启动独立的无凭据服务，并只在服务进程中关闭限流。
+          # 套件仍会自动发现，真调 API 白名单仍被排除；公开 PDF 冒烟替代本地版权夹具。
+          count=$(python -c "from scripts.regress_run import TESTS, PRIVATE_FIXTURE_SUITES; print(len(set(TESTS) - PRIVATE_FIXTURE_SUITES) + 1)")
+          if [ "$count" -lt 30 ]; then
+            echo "::error::发现套件数异常偏少（$count）"
             exit 1
           fi
-          exit $fail
+          python -u scripts/regress_run.py --fast --public-fixtures
 
-      - name: Upload server log on failure
+      - name: Upload regression diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: server-log-${{ matrix.os }}-${{ matrix.python-version }}
-          path: server.log
+          name: regression-logs-${{ matrix.os }}-${{ matrix.python-version }}
+          path: |
+            _tmp_reg.txt
+            _regress_*.log
+            _test_server_*.log
           if-no-files-found: ignore
 
   # v2.27 供应链检查：扫描 requirements.txt 依赖的已知漏洞（CVE/GHSA）。

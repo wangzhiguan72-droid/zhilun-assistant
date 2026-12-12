@@ -23,19 +23,38 @@
     const titleKey = canonical(title);
     const yearMatch = years.some(y => new RegExp('\\b' + y + '\\b').test(manuscript));
     const lines = ['Crossref 题名：' + (title || '未提供'), '出版年：' + (years.join('、') || '未提供')];
-    if (record['container-title']?.[0]) lines.push('来源：' + record['container-title'][0]);
-    const titleMatch = titleKey && canonical(manuscript).includes(titleKey);
+    const text = canonical(manuscript);
+    const titleMatch = titleKey && text.includes(titleKey);
     lines.push('题名：' + (!titleKey ? '待核验' : titleMatch ? '在稿件条目中找到' : '未匹配，请核对译名或题名差异'));
     lines.push('年份：' + (!years.length ? '待核验' : yearMatch ? '稿件中有相同年份' : '未匹配，请核对出版年'));
+    const family = record.author?.[0]?.family;
+    const source = record['container-title']?.[0];
+    const familyKey = family && canonical(family);
+    const sourceKey = source && canonical(source);
+    lines.push('首位作者姓氏：' + (!familyKey ? '待核验' : family + (text.startsWith(familyKey)
+      ? ' · 在条目开头找到' : ' · 请核对姓名顺序或译名')));
+    lines.push('来源：' + (!sourceKey ? '待核验' : source + (text.includes(sourceKey)
+      ? ' · 在条目中找到' : ' · 请核对来源全称或缩写')));
     return lines.join('\n');
   }
   window.showDoiChecks = function (host, entries) {
     const panel = document.createElement('details');
-    panel.append(node('summary', '参考文献 DOI 核验（可选）'),
-      node('p', '点击条目旁的按钮后，仅将该 DOI 发送至 Crossref。可逐条核对题名和出版年。'));
-    for (const entry of entries) {
+    const rows = entries.map(entry => ({entry, dois: identifiers(entry.raw)}));
+    const numbers = new Map();
+    for (const {entry, dois} of rows) {
+      if (dois.length !== 1 || /[?#]/.test(dois[0])) continue;
+      if (!numbers.has(dois[0])) numbers.set(dois[0], []);
+      numbers.get(dois[0]).push('[' + entry.num + ']');
+    }
+    const duplicates = [...numbers].filter(([, refs]) => refs.length > 1);
+    panel.append(node('summary', '参考文献 DOI 核验（可选）' +
+      (duplicates.length ? ' · ' + duplicates.length + ' 组重复 DOI' : '')),
+      node('p', '重复检查在本机完成。点击查询后，仅将该 DOI 发送至 Crossref。题名、年份、首位作者姓氏和来源按条目文字比对，结果供人工核对。'));
+    for (const [doi, refs] of duplicates) {
+      panel.append(node('p', refs.join('、') + ' 共用 ' + doi + '，请核对是否重复著录或填错 DOI。'));
+    }
+    for (const {entry, dois} of rows) {
       panel.append(node('p', '[' + entry.num + '] ' + entry.raw));
-      const dois = identifiers(entry.raw);
       if (dois.length !== 1) {
         panel.append(node('p', dois.length ? '待核验 · 条目含多个 DOI，请确认对应关系。' : '待核验 · 条目中未识别到 DOI。'));
         continue;

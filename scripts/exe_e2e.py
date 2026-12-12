@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -27,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE if (HERE / "examples").exists() else HERE.parent
 EXE = Path(os.environ.get("ZHILUN_E2E_EXE") or ROOT / "dist" / "智论助手.exe").resolve()
 BASE = "http://127.0.0.1:5000"
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 # =============================================================================
 # 目录定位自检 —— 防止脚本被移动后"静默 SKIP 却报通过"
@@ -57,7 +59,7 @@ def http(path, method="GET", payload=None, raw=None, ctype="application/json"):
     if data is not None:
         req.add_header("Content-Type", ctype)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with LOCAL.open(req, timeout=60) as r:
             body = r.read()
             return r.status, body
     except urllib.error.HTTPError as e:
@@ -86,14 +88,17 @@ def multipart(fields, files):
     return body, "multipart/form-data; boundary=" + boundary
 
 
-def wait_ready(proc, seconds=45):
-    for _ in range(int(seconds * 2)):
+def wait_ready(proc, seconds=90):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
         time.sleep(0.5)
         if proc.poll() is not None:
             return False
         try:
-            with urllib.request.urlopen(BASE + "/health", timeout=2) as r:
-                if r.status == 200:
+            with LOCAL.open(BASE + "/health", timeout=2) as r:
+                health = json.load(r)
+                if (r.status == 200 and health.get("ok") is True
+                        and health.get("service") == "zhilun-assistant"):
                     return True
         except Exception:
             pass
@@ -122,11 +127,19 @@ def main():
 
     csv = (ROOT / "examples" / "rm_anova_data.csv").read_bytes()
     print("启动 exe ...")
-    proc = subprocess.Popen([str(EXE)], cwd=str(ROOT),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # 使用文件避免管道写满阻塞。仅失败时把末尾诊断交给回归脚本。
+    env = dict(os.environ, ZL_NO_UPDATE_CHECK="1", ZL_NO_BROWSER="1")
+    with tempfile.TemporaryFile() as console:
+        return verify(csv, env, console)
+
+
+def verify(csv, env, console):
+    proc = subprocess.Popen([str(EXE)], cwd=str(ROOT), env=env,
+                            stdin=subprocess.DEVNULL, stdout=console, stderr=subprocess.STDOUT)
     try:
         if not wait_ready(proc):
-            log("exe 启动并 /health 就绪", False, "超时或进程已退出")
+            reason = "90 秒内未收到本应用的健康响应" if proc.poll() is None else f"进程退出 rc={proc.returncode}"
+            log("exe 启动并 /health 就绪", False, reason)
             return 1
         log("exe 启动并 /health 就绪", True)
 
@@ -143,16 +156,26 @@ def main():
         # Version and new resources belong to this exact build, never an old R1 log.
         from runpy import run_path
         APP_VERSION = run_path(str(ROOT / 'version.py'))['APP_VERSION']
-        st, health_body = http('/health')
-        health = json.loads(health_body.decode('utf-8'))
-        log("新构建版本一致", st == 200 and APP_VERSION in body.decode('utf-8'), APP_VERSION)
         homepage = body.decode('utf-8')
+        log("新构建版本一致", APP_VERSION in homepage, APP_VERSION)
         log("AI 上下文与输出预算控件", all(item in homepage for item in (
             'id="auditContextMode"', 'id="auditOutputTokens"', 'id="auditResearchTools"',
             'value="full"', 'value="16384"')))
         for resource in ('task_guide.js', 'school_rules_ui.js', 'doi_checks.js', 'model_settings_ui.js', 'task_help.js', 'task_ui.css'):
             code, content = http('/static/' + resource)
-            log('新前端资源 ' + resource, code == 200 and len(content) > 100)
+            expected = (ROOT / "static" / resource).read_bytes()
+            log('新前端资源 ' + resource, code == 200 and content == expected and len(content) > 100)
+        code, lint_body = http('/api/paper_lint', 'POST', {
+            'source': 'txt',
+            'text': '摘要\n合成案例[1,2]。\n参考文献\n'
+                    '[1] Smith J. Test title[J]. Test Journal, 2020. DOI:10.1234/AbC\n'
+                    '[2] 王甲. 另一篇示例[J]. 示例学报, 2022. https://doi.org/10.1234/abc'
+        })
+        refs = json.loads(lint_body).get('reference_entries', []) if code == 200 else []
+        log('规范体检为 DOI 查重保留条目编号和原文',
+            [entry['num'] for entry in refs] == [1, 2]
+            and '10.1234/AbC' in refs[0]['raw'] and '10.1234/abc' in refs[1]['raw'],
+            f"status={code} refs={len(refs)}")
         code, status_body = http('/api/model/status')
         status = json.loads(status_body.decode('utf-8'))
         log('实例模型状态端点', code == 200 and status.get('ok') is True and 'server' in status)
@@ -317,6 +340,10 @@ def main():
                     proc.kill()
         except Exception:
             pass
+        if sys.exc_info()[0] is not None or any(not ok for _, ok, _ in results):
+            console.seek(max(0, console.seek(0, os.SEEK_END) - 8192))
+            print("---- exe 控制台末尾 ----", flush=True)
+            print(console.read().decode("utf-8", errors="replace"), flush=True)
 
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)

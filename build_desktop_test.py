@@ -26,6 +26,8 @@ import io
 import os
 import sys
 from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -152,6 +154,42 @@ finally:
 
 rc, out = run_preflight()
 check("收尾再跑一次仍是 rc=0", rc == 0, f"rc={rc}")
+
+section("7. 端到端验证必须有完整结果，失败保留诊断")
+from scripts import regress_run
+
+with patch.object(regress_run, "EXE_PATH", __file__):
+    for code, output, expected in [
+        (0, "exe 端到端：28 通过 / 0 失败", 0),
+        (0, "exe 端到端：0 通过 / 0 失败", 1),
+        (0, "exe 端到端：27 通过 / 1 失败", 1),
+        (0, "进程提前结束", 1),
+        (1, "[FAIL] 启动失败 rc=1", 1),
+        (2, "端口占用", 2),
+    ]:
+        result = CompletedProcess([], code, output.encode(), b"")
+        with patch.object(regress_run.subprocess, "run", return_value=result):
+            rc, summary, _, detail = regress_run.run_exe_e2e()
+        check(output, rc == expected and detail == output, f"rc={rc}")
+        if "[FAIL]" in output:
+            check("汇总中保留启动失败原因", output in summary, summary)
+    timeout = TimeoutExpired([], 1, output=b"started", stderr=b"error")
+    with patch.object(regress_run.subprocess, "run", side_effect=timeout):
+        rc, _, _, detail = regress_run.run_exe_e2e()
+    check("超时保留两个输出流", rc == -1 and detail == "startederror")
+
+with patch.dict(os.environ, ZHILUN_E2E_EXE=__file__):
+    from scripts import exe_e2e
+
+console = io.BytesIO()
+console.write("启动诊断样例".encode())
+buf = io.StringIO()
+with patch.object(exe_e2e.subprocess, "Popen") as start, contextlib.redirect_stdout(buf):
+    start.return_value.poll.return_value = start.return_value.returncode = 17
+    with patch.object(exe_e2e.time, "sleep"):
+        rc = exe_e2e.verify(b"", {}, console)
+check("exe 提前退出时报告退出码和控制台输出",
+      rc == 1 and "rc=17" in buf.getvalue() and "启动诊断样例" in buf.getvalue())
 
 # ---------------------------------------------------------------------------
 txt = "\n".join(_LINES)

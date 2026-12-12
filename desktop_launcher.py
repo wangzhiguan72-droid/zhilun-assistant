@@ -277,6 +277,11 @@ def _try_tray(app, port: int, url: str) -> bool:
 
 
 def main() -> None:
+    # 冻结后的解释器可能忽略 PYTHONUTF8。英文 Windows 的管道默认
+    # cp1252，第一行中文会让启动器在导入 Flask 前退出。
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
     print("=" * 44)
     print(f"{APP_TITLE} - 桌面端")
     print("=" * 44)
@@ -313,7 +318,8 @@ def main() -> None:
         os.environ["ZL_DESKTOP_LOCAL_OPEN"] = "1"
         url += "/?localfile=1"
 
-    threading.Thread(target=open_browser_delayed, args=(url,), daemon=True).start()
+    if os.environ.get("ZL_NO_BROWSER") != "1":
+        threading.Thread(target=open_browser_delayed, args=(url,), daemon=True).start()
 
     # 4) 启动 Flask
     # v2.31：预置 Key——exe 同目录的 .env（不进 exe、不进仓库，

@@ -12,7 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import app
 
 
+@matplotlib.rc_context({"pdf.use14corefonts": True, "font.sans-serif": ["Helvetica"]})
 def main() -> int:
+    # Keep this English fixture independent of the OS-specific CJK font
+    # preferences set by app.py. PDF core fonts need no platform font file.
     fig = plt.figure(figsize=(8, 5))
     fig.text(0.1, 0.8, "Abstract. This synthetic sample contains 96 observations.")
     fig.text(0.1, 0.6, "Methods. We applied a t test to the synthetic data.")
@@ -34,7 +37,7 @@ def main() -> int:
     valid = valid and "96 observations" in excerpt and "p = 0.03" in excerpt
     print("public_pdf_smoke: %d 通过 / %d 失败" % (1 if valid else 0, 0 if valid else 1))
     if not valid:
-        print("status=%s response=%s" % (response.status_code, str(payload)[:500]))
+        print("status=%s ok=%r excerpt=%r" % (response.status_code, payload.get("ok"), excerpt[:250]))
     return 0 if valid else 1
 
 

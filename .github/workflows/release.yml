@@ -76,6 +76,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Executable build failed' }
           if (-not (Test-Path -LiteralPath 'dist/智论助手.exe')) { throw 'Executable missing' }
 
+      - name: Verify native desktop window
+        shell: pwsh
+        run: |
+          python scripts/window_smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native desktop window failed to load' }
+          $env:ZHILUN_E2E_EXE = (Resolve-Path 'dist/Zhilun-Desktop/Zhilun.exe').Path
+          python scripts/window_smoke.py --import-csv
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop CSV import or data check failed' }
+          python scripts/exe_e2e.py
+          if ($LASTEXITCODE -ne 0) { throw 'Unpacked desktop end-to-end verification failed' }
+
       - name: Verify this build with the public regression suite
         shell: pwsh
         run: |
@@ -102,8 +113,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item -LiteralPath 'dist/智论助手.exe' -Destination 'release-assets/Zhilun-Windows.exe'
-          $hash = (Get-FileHash -LiteralPath 'release-assets/Zhilun-Windows.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
-          [System.IO.File]::WriteAllText('release-assets/SHA256SUMS.txt', "$hash  Zhilun-Windows.exe`n", [System.Text.UTF8Encoding]::new($false))
+          python -c "import shutil; shutil.make_archive('release-assets/Zhilun-Desktop', 'zip', 'dist', 'Zhilun-Desktop')"
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop archive creation failed' }
+          $checksums = foreach ($name in @('Zhilun-Windows.exe', 'Zhilun-Desktop.zip')) {
+            $hash = (Get-FileHash -LiteralPath "release-assets/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          [System.IO.File]::WriteAllLines('release-assets/SHA256SUMS.txt', [string[]]$checksums, [System.Text.UTF8Encoding]::new($false))
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
           if ($LASTEXITCODE -ne 0) { throw 'Version lookup failed' }
           $manifest = @{ version = $version.Trim() } | ConvertTo-Json -Compress
@@ -124,7 +140,7 @@ jobs:
             gh release create $tag --draft --title $tag --generate-notes --verify-tag
             if ($LASTEXITCODE -ne 0) { throw 'Could not create draft release' }
           }
-          gh release upload $tag release-assets/Zhilun-Windows.exe release-assets/SHA256SUMS.txt release-assets/version.json --clobber
+          gh release upload $tag release-assets/Zhilun-Windows.exe release-assets/Zhilun-Desktop.zip release-assets/SHA256SUMS.txt release-assets/version.json --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Asset upload failed; release remains a draft' }
 
       - name: Verify uploaded assets and publish
@@ -138,8 +154,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $release.isDraft -or $release.tagName -cne $tag) {
             throw 'Release metadata verification failed'
           }
-          if (@($release.assets).Count -ne 3) { throw 'Draft contains unexpected release assets' }
-          foreach ($name in @('Zhilun-Windows.exe', 'SHA256SUMS.txt', 'version.json')) {
+          $expected = @('Zhilun-Windows.exe', 'Zhilun-Desktop.zip', 'SHA256SUMS.txt', 'version.json')
+          if (@($release.assets).Count -ne $expected.Count) { throw 'Draft contains unexpected release assets' }
+          foreach ($name in $expected) {
             $asset = @($release.assets | Where-Object { $_.name -ceq $name })
             $local = Get-Item -LiteralPath "release-assets/$name"
             if ($asset.Count -ne 1 -or $asset[0].size -ne $local.Length) {
@@ -147,9 +164,9 @@ jobs:
             }
           }
           New-Item -ItemType Directory -Force -Path _release-verify | Out-Null
-          gh release download $tag --dir _release-verify --pattern 'Zhilun-Windows.exe' --pattern 'SHA256SUMS.txt' --pattern 'version.json'
+          gh release download $tag --dir _release-verify --pattern 'Zhilun-Windows.exe' --pattern 'Zhilun-Desktop.zip' --pattern 'SHA256SUMS.txt' --pattern 'version.json'
           if ($LASTEXITCODE -ne 0) { throw 'Could not download draft assets for verification' }
-          foreach ($name in @('Zhilun-Windows.exe', 'SHA256SUMS.txt', 'version.json')) {
+          foreach ($name in $expected) {
             $localHash = (Get-FileHash -LiteralPath "release-assets/$name" -Algorithm SHA256).Hash
             $remoteHash = (Get-FileHash -LiteralPath "_release-verify/$name" -Algorithm SHA256).Hash
             if ($localHash -cne $remoteHash) { throw "Uploaded asset $name failed SHA256 verification" }

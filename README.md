@@ -4,11 +4,11 @@
 
 统计复算演示提供合成论文和配套数据。展开示例即可查看论文第三节的原句、回归所用列、有效样本数及本机算出的两种 R²。
 
-在规范体检报告中展开「参考文献 DOI 核验」，可以看到共用同一个 DOI 的条目编号。查重在本机完成，只比较能明确识别出一个 DOI 的条目。点击「查询」后，浏览器仅向 Crossref 发送所选 DOI，在原条目下方对照题名、出版年、首位作者姓氏和来源。译名、姓名顺序和期刊缩写都可能影响文字匹配。缺少信息、查无记录或网络失败时保留为「待核验」。
+在规范体检报告中展开「参考文献 DOI 核验」，可以看到共用同一个 DOI 的条目编号。查重在本机完成，只比较能明确识别出一个 DOI 的条目。点击「查询」后，当前桌面窗口或开发用浏览器仅向 Crossref 发送所选 DOI，在原条目下方对照题名、出版年、首位作者姓氏和来源。译名、姓名顺序和期刊缩写都可能影响文字匹配。缺少信息、查无记录或网络失败时保留为「待核验」。
 
 v2.59 参赛交付记录：在自选跨章节/全文 AI 审阅基础上，增加可选研究工具，允许模型主动补读论文、调用本地统计复算并给出假说核验状态。工具模式最多两轮补证和一次最终审阅；不开 AI 不外发，原始数据表仍不发送。学校规范只在本次页面内存中保留；PDF 字体字号不判定。使用方式与公开复验边界见[研究工具说明](docs/RESEARCH_TOOLS.md)。参赛材料已统一至本地v2.59交付修订，旧包归档；远端仓库及公开Release未自动同步。
 
-Windows 正式版的下载与 SHA256 校验见[桌面端发布说明](README-DESKTOP.md#正式发布与下载校验)。论文核查的有界返工目前通过[配对 A/B 实验](docs/RESEARCH_TOOLS.md#评审返工-ab-实验)启用。
+已发布的 v2.65 Windows 版可下载使用。新的 v3.0 原生窗口预览版尚未发布，构建与校验方法见[桌面端说明](README-DESKTOP.md)。论文核查的有界返工目前通过[配对 A/B 实验](docs/RESEARCH_TOOLS.md#评审返工-ab-实验)启用。
 
 **装在你电脑里的毕业论文「答辩前自查闸机」。**
 
@@ -210,6 +210,8 @@ LaTeX 与中文学位论文双模板。可选 LLM 润色层（丢锚点 / 改数
 
 ## 二、快速开始
 
+Windows 用户优先使用[桌面端](README-DESKTOP.md)：原生 WinForms 窗口内嵌 WebView2，不打开系统浏览器。下面的源码启动流程供开发和调试使用。
+
 不需要 Node.js、不需要构建步骤，`git clone` 之后两步即可。
 
 ```bash
@@ -226,9 +228,9 @@ pip install -r requirements.txt
 python app.py
 ```
 
-浏览器打开 <http://127.0.0.1:5000>（默认只监听本机，不对外暴露）。
+源码开发模式在浏览器打开 <http://127.0.0.1:5000>（默认只监听本机，不对外暴露）。
 
-> 💡 不想装 Python？见 [README-DESKTOP.md](README-DESKTOP.md)（免安装桌面版）。
+> 💡 不想装 Python？已发布的 v2.65 Windows 版可直接使用；v3.0 原生窗口版的本地构建方法见 [README-DESKTOP.md](README-DESKTOP.md)。
 > 也可以用 Docker：`docker compose up`。
 > 想分享给同学用（公网 H5）：照着 [部署上手指南.md](部署上手指南.md) 敲命令即可。
 
@@ -275,8 +277,8 @@ Key 时建议设一个整数，防止账单失控；默认 0 = 不启用。观�
 **多平台容灾**：支持 7 家平台（智谱 / 硅基流动 / 百炼 / DeepSeek / MaaS / Kimi / MiMo），
 任何一个失败自动试用下一个；可自带 Key（BYOK），填了 Key 的平台自动提到链首。
 
-**浏览器端 BYOK**：页面右上角「⚙️ 模型设置」填自己的 Key（六家都支持），
-Key 只存在你自己的浏览器（localStorage），请求时直接交给本机服务。
+**模型设置 BYOK**：页面右上角「⚙️ 模型设置」可填自己的 Key（六家都支持）。
+桌面端使用每次启动新建的临时 WebView2 配置，关闭后清理；源码开发模式的浏览器会将 Key 留在该浏览器的 localStorage。请求时 Key 交给本机服务。
 新用户第一次打开会弹 30 秒上手引导，「📖 使用指南」随时可看——都是大白话。
 
 **Key 安全**：服务端持有的 Key 不会出现在任何返回给浏览器的内容里——前端可见的
@@ -284,14 +286,13 @@ Key 只存在你自己的浏览器（localStorage），请求时直接交给本�
 
 ---
 
-## 三、六种用法
+## 三、使用方式
 
-### 浏览器版（本机启动，推荐）
+### Windows 桌面端（推荐）
 
-功能最全：数据体检、12 个统计方法、图表、论文核查、图表 AI 核查、副驾驶、Word 导出。
+原生 WinForms 窗口内嵌 WebView2，提供数据体检、统计分析、图表、论文核查、图表 AI 核查、副驾驶和 Word 导出。关闭窗口即退出本次服务。构建产物和运行要求见 [README-DESKTOP.md](README-DESKTOP.md)。v3.0 预览版尚未发布，已发布的 v2.65 仍可使用。
 
-> 「浏览器版」指 `python app.py` 启动后浏览器打开的 `http://127.0.0.1:5000`
-> **本机界面**——本项目没有公网在线站点，exe 桌面版打包的也是同一套界面。
+`python app.py` 保留为源码开发入口，可在浏览器中访问本机界面；Windows 用户日常使用请运行桌面版 exe。
 
 ### 图表 AI 核查（多模态）
 
@@ -305,10 +306,9 @@ Key 只存在你自己的浏览器（localStorage），请求时直接交给本�
 所选图片会在本请求内以 base64 发送给模型，走智谱免费多模态档
 `glm-4.6v-flash`（0 元）。无 API Key 时降级为"请手动核对"，不会白屏。
 
-### 安装成桌面应用（PWA，零成本）
+### 源码开发模式的 PWA
 
-这个本机界面本身就是 **PWA**：用 Chrome / Edge 打开后，地址栏右侧会出现「安装」图标，
-装完就是一个独立窗口的应用（有图标、有开始菜单项、无浏览器地址栏），**不需要额外打包**。
+源码开发模式的本机界面仍支持 **PWA**。用 Chrome / Edge 打开时可从地址栏安装，供开发调试和兼容场景使用；Windows 正式桌面形态是独立的 WinForms + WebView2 程序。
 
 - 应用图标：`static/icons/` 下的 192/512 双尺寸（含 `maskable` 安全区版本）
 - 安装后带三个快捷方式：数据分析 / 论文排查 / 论文副驾驶
@@ -317,7 +317,7 @@ Key 只存在你自己的浏览器（localStorage），请求时直接交给本�
 
 ### 命令行（CLI）
 
-同一套后端，命令行外壳。**结果与浏览器版逐字节一致**：
+同一套计算后端，命令行外壳。计算结果与页面入口共用规则：
 
 ```bash
 python cli.py methods                                     # 列出全部方法
@@ -363,7 +363,7 @@ python wsgi.py
 接口参考见 [docs/API.md](docs/API.md)，接入步骤与阻塞项（AppID / 备案 / 开发者工具）
 见 [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md)。
 
-### 免安装桌面版
+### Windows 桌面版构建与校验
 
 见 [README-DESKTOP.md](README-DESKTOP.md)。
 
@@ -448,14 +448,17 @@ python wsgi.py
 ├── docs/ARCHITECTURE.md      # 架构说明（改代码前先读这个）
 ├── tools/                    # 开发期诊断脚本（需真实 Key，不参与 CI）
 │
-├── desktop_launcher.py       # 桌面端入口（端口检测 + 拉起 Flask + 开浏览器）
+├── desktop_launcher.py       # 桌面端入口（私有回环服务 + 原生窗口生命周期）
+├── native/DesktopHost.cs     # WinForms + WebView2 原生窗口宿主
 ├── desktop.spec              # PyInstaller 配置（★ 新增模块必须回来补一行）
-├── build_desktop.py          # 一键打包（含打包前预检，漏模块 → rc=2）
+├── build_desktop.py          # 一键打包（预检 + 窗口宿主 + 双产物）
 ├── deploy/                   # 部署辅助（Nginx 配置模板等）
 │
 ├── scripts/
 │   ├── regress_run.py        # 全量回归入口（单元测试 + exe 打包链路验证）
-│   └── exe_e2e.py            # 打包链路验证（真启动 exe 走 12 步）
+│   ├── exe_e2e.py            # 打包后的功能链路验证
+│   ├── window_smoke.py       # 打包后的原生窗口加载检查
+│   └── build_window.ps1      # 编译原生窗口宿主
 ├── *_test.py                 # 回归测试套件（按当前文件自动发现）
 ├── requirements.txt
 ├── .env.example
@@ -483,6 +486,7 @@ python wsgi.py
 
 ```bash
 .venv/Scripts/python.exe scripts/regress_run.py            # 单元测试 + exe 打包链路验证
+.venv/Scripts/python.exe scripts/window_smoke.py           # 原生窗口加载与命令桥检查（Windows）
 .venv/Scripts/python.exe scripts/regress_run.py --fast     # 只跑单元测试（跳过 exe）
 .venv/Scripts/python.exe scripts/regress_run.py --only exe # 只验打包链路
 ```
@@ -493,7 +497,7 @@ python wsgi.py
 
 **为什么回归里要带上 exe 验证**：单元测试全绿 ≠ exe 能跑。exe 缺模块是"构建期"问题，
 任何单测都发现不了 —— 2026-09-11 那次 93.9MB 的包双击闪退，当时单测是全绿的。
-所以 `regress_run.py` 默认会真启动 `dist/智论助手.exe` 走完 12 步链路。
+所以 `regress_run.py` 默认会真启动 `dist/智论助手.exe` 验证功能链路。原生窗口还需单独通过 `window_smoke.py`。
 
 **`cli_test` 的一条"只在回归里失败"的假象（已修）**：`cli_test` §9 用子进程交叉验证
 报告 md5 的可复现性。原实现起 4 个子进程但**不传 `env`**，于是子进程继承父进程环境：
@@ -624,7 +628,7 @@ python methods_test.py
 - **论文排查依赖规则引擎**识别统计方法，生僻表述可能识别不到。
 - **编码识别**：CSV 优先 utf-8 / utf-8-sig / gbk；其它编码可能报错。
 - **上限 20MB**（`MAX_UPLOAD_MB`）。
-- **浏览器需支持 ES6 与 Fetch**（Chrome / Edge / Firefox 现代版本均可）。
+- **源码开发模式的浏览器需支持 ES6 与 Fetch**（Chrome / Edge / Firefox 现代版本均可）；Windows 桌面端需要 WebView2 Runtime。
 - **双因素 ANOVA 不做事后多重比较**，交互显著时在报告中提示改做简单效应分析。
 - **重复测量 ANOVA 只支持单因素被试内设计**（同一批被试多时间点）；含组间因素的设计
   （如实验组 vs 对照组 × 时间）需改用混合设计 ANOVA，暂未实装。

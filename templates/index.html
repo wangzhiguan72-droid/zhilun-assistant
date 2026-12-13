@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-page-node-id="CAA7dm166XVQ39vUSddvXm">
+<html lang="zh-CN" data-page-node-id="CAA7dm166XVQ39vUSddvXm"{% if desktop %} data-desktop{% endif %}>
 <head data-page-node-id="KdVv2DCldZ5dQzjhqNIzpb">
 <meta charset="UTF-8" data-page-node-id="2fSIBWgtRt9NTGqg9HexAW" />
 <link rel="stylesheet" href="/static/task_ui.css" />
@@ -979,6 +979,7 @@
   .rs-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   .rs-hint { margin-top: 8px; font-size: 12px; color: var(--c-muted); line-height: 1.6; }
 </style>
+{% if desktop %}<link rel="stylesheet" href="/static/desktop_ui.css">{% endif %}
 </head>
 <body data-page-node-id="VD6WstSSxEwbuiCH9OMLPh">
 
@@ -1546,7 +1547,7 @@
   function $(id) { return document.getElementById(id); }
   function show(el) { el.style.display = ''; }
   function hide(el) { el.style.display = 'none'; }
-  function toast(msg) {
+  function toast(msg, success = false) {
     let box = document.getElementById('toastBox');
     if (!box) {
       box = document.createElement('div');
@@ -1554,7 +1555,8 @@
       document.body.appendChild(box);
     }
     const t = document.createElement('div');
-    t.className = 'toast'; t.textContent = msg;
+    t.className = success ? 'toast success' : 'toast'; t.textContent = msg;
+    t.setAttribute('role', success ? 'status' : 'alert');
     box.appendChild(t);
     // 最多同时显示 3 条：连续报错时最早的一条自动退场，避免堆积成屏
     while (box.children.length > 3) box.removeChild(box.firstChild);
@@ -1625,7 +1627,7 @@
       const data = await r.json();
       if (!data.ok) { toast(data.error || '自动加载失败'); renderPlaceholder(); return; }
       applyUploadData(data);
-      toast('已自动加载：' + data.filename + '（' + data.rows + ' 行）');
+      toast('已自动加载：' + data.filename + '（' + data.rows + ' 行）', true);
     } catch (e) {
       toast('自动加载出错：' + e.message);
       renderPlaceholder();
@@ -4750,7 +4752,7 @@
 <!-- v2.6 · PWA：注册 Service Worker（失败静默，不影响网页使用） -->
 <script>
 (function () {
-  if (!('serviceWorker' in navigator)) return;
+  if (document.documentElement.hasAttribute('data-desktop') || !('serviceWorker' in navigator)) return;
   // 只在 http(s) 下注册；file:// 打开时 SW 不可用
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
   window.addEventListener('load', function () {
@@ -4850,7 +4852,7 @@
     <div class="zl-sub">
       <b>不填也能使用核心功能</b>——统计、数据体检与规则核查在本机完成；可选 AI 功能依赖模型服务及其可用额度。
       填上自己的 Key 后，AI 解读 / 深度审计会优先用你自己的额度，回答风格也随你选的模型走。
-      Key 保存在<b>当前浏览器</b>，使用时经本机服务发送到所选模型端点。连接测试也可能计费。
+      Key 保存在<b>{% if desktop %}当前窗口，关闭后清除{% else %}当前浏览器{% endif %}</b>，使用时经本机服务发送到所选模型端点。连接测试也可能计费。
     </div>
     <div id="modelSettingsHost"></div>
     <details><summary>已有平台密钥与更多自定义配置</summary>
@@ -4969,7 +4971,7 @@
       </details>
       <details>
         <summary>为什么要填 API Key？填了有什么好处？</summary>
-        <p>不填：核心统计与规则核查照常可用；可选 AI 功能能否使用取决于默认模型服务及其可用额度。填了：AI 功能优先使用<b>你自己的</b>额度，还能选偏好的模型（GLM / DeepSeek / 千问 / Kimi / MiMo 都支持）。Key 保存在浏览器中，点右上角「⚙️ 模型设置」随时改、随时清。</p>
+        <p>不填：核心统计与规则核查照常可用；可选 AI 功能能否使用取决于默认模型服务及其可用额度。填了：AI 功能优先使用<b>你自己的</b>额度，还能选偏好的模型（GLM / DeepSeek / 千问 / Kimi / MiMo 都支持）。{% if desktop %}Key 仅在当前窗口生效{% else %}Key 保存在浏览器中{% endif %}，点右上角「⚙️ 模型设置」随时改、随时清。</p>
       </details>
       <details>
         <summary>统计方法选错了怎么办？</summary>
@@ -4986,6 +4988,15 @@
 <script>
 (function () {
   // ── 模型设置（BYOK）：Key 存 localStorage，只在本机浏览器 ──
+  // Keep desktop model credentials in memory, including custom providers.
+  if (document.documentElement.hasAttribute('data-desktop')) {
+    const settings = new Map();
+    window.desktopModelStore = {
+      getItem: key => settings.get(key) ?? null,
+      setItem: (key, value) => settings.set(key, value),
+      removeItem: key => settings.delete(key)
+    };
+  }
   var LS = 'zhilun_keys';
   // 输入框 id → 请求字段名（与后端 app._BYOK_FIELDS 对齐）
   var FIELD_MAP = {
@@ -5028,7 +5039,7 @@
 
   function loadKeys() {
     try {
-      var saved = JSON.parse(localStorage.getItem(LS) || '{}');
+      var saved = JSON.parse((window.desktopModelStore || localStorage).getItem(LS) || '{}');
       for (var id in FIELD_MAP) {
         var el = document.getElementById(id);
         if (el && saved[FIELD_MAP[id]]) el.value = saved[FIELD_MAP[id]];
@@ -5045,8 +5056,8 @@
     delete byok.custom_providers; delete byok.ai_policy;
     for (var field in byok) saved[field] = byok[field];
     var storeOk = true;
-    try { localStorage.setItem(LS, JSON.stringify(saved)); } catch (e) { storeOk = false; }
-    try { localStorage.setItem(LS_CP, JSON.stringify(cpList)); } catch (e) { storeOk = false; }
+    try { (window.desktopModelStore || localStorage).setItem(LS, JSON.stringify(saved)); } catch (e) { storeOk = false; }
+    try { (window.desktopModelStore || localStorage).setItem(LS_CP, JSON.stringify(cpList)); } catch (e) { storeOk = false; }
     closeModal('zlSettings');
     if (!storeOk) {
       // Key 仍在输入框里，本次会话能用（collectByok 直接读 DOM）；
@@ -5054,7 +5065,7 @@
       toast('设置已在本次会话生效，但浏览器存储不可用（刷新后需重填）');
       return;
     }
-    toast('模型设置已保存' + ((Object.keys(saved).length + cpList.length)
+    toast((window.desktopModelStore ? '模型设置仅在本次窗口生效' : '模型设置已保存') + ((Object.keys(saved).length + cpList.length)
       ? '（预置 ' + Object.keys(saved).length + ' 家，自定义 ' + cpList.length + ' 家）'
       : '（本地核心功能可用；AI 状态请查看设置）'));
   };
@@ -5067,9 +5078,9 @@
     }
     var cpBox = document.getElementById('customProvidersBox');
     if (cpBox) cpBox.innerHTML = '';
-    try { localStorage.removeItem(LS); } catch (e) {}
-    try { localStorage.removeItem(LS_CP); } catch (e) {}
-    toast('已清空浏览器 Key，并关闭本页 AI；本地核心功能可用');
+    try { (window.desktopModelStore || localStorage).removeItem(LS); } catch (e) {}
+    try { (window.desktopModelStore || localStorage).removeItem(LS_CP); } catch (e) {}
+    toast('已清空当前 Key，并关闭本页 AI；本地核心功能可用');
   };
 
   // ── v2.33：自定义供应商列表（多家，cc-switch 式管理）──
@@ -5101,11 +5112,11 @@
     if (!box) return;
     box.innerHTML = '';
     var list = [];
-    try { list = JSON.parse(localStorage.getItem(LS_CP) || '[]') || []; } catch (e) {}
+    try { list = JSON.parse((window.desktopModelStore || localStorage).getItem(LS_CP) || '[]') || []; } catch (e) {}
     if (!list.length) {
       // 旧版单个自定义字段 → 迁移成列表
       try {
-        var old = JSON.parse(localStorage.getItem(LS) || '{}');
+        var old = JSON.parse((window.desktopModelStore || localStorage).getItem(LS) || '{}');
         if (old.custom_base_url && old.custom_key && old.custom_model)
           list = [{ name: '自定义（迁移）', base_url: old.custom_base_url,
                     key: old.custom_key, models: old.custom_model }];
@@ -5149,6 +5160,7 @@
   // 首次访问自动弹引导（记住选择，之后不再打扰）
   loadKeys();
   try {
+    if (document.documentElement.hasAttribute('data-desktop')) return;
     if (!localStorage.getItem('zhilun_onboarded')) {
       window.openOnboard();
     }
@@ -5161,5 +5173,6 @@
 <script src="/static/doi_checks.js"></script>
 <script src="/static/model_settings_ui.js"></script>
 <script src="/static/task_help.js"></script>
+{% if desktop %}<script src="/static/desktop_ui.js"></script>{% endif %}
 </body>
 </html>

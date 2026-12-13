@@ -2410,6 +2410,7 @@ def index():
     import version
     # v2.27：账号系统开启时页脚显示当前账号（未登录根本到不了这里）
     return render_template("index.html", version=version.badge_text(),
+                           desktop=app.config.get("ZHILUN_DESKTOP", False),
                            user=getattr(g, "user", "") or "")
 
 

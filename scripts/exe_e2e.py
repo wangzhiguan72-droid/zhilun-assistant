@@ -15,6 +15,7 @@
 """
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,8 @@ ROOT = HERE if (HERE / "examples").exists() else HERE.parent
 EXE = Path(os.environ.get("ZHILUN_E2E_EXE") or ROOT / "dist" / "智论助手.exe").resolve()
 BASE = "http://127.0.0.1:5000"
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+TOKEN = secrets.token_hex(32)
+LOCAL.addheaders = [("X-Zhilun-Desktop", TOKEN)]
 
 # =============================================================================
 # 目录定位自检 —— 防止脚本被移动后"静默 SKIP 却报通过"
@@ -128,7 +131,7 @@ def main():
     csv = (ROOT / "examples" / "rm_anova_data.csv").read_bytes()
     print("启动 exe ...")
     # 使用文件避免管道写满阻塞。仅失败时把末尾诊断交给回归脚本。
-    env = dict(os.environ, ZL_NO_UPDATE_CHECK="1", ZL_NO_BROWSER="1")
+    env = dict(os.environ, ZL_NO_UPDATE_CHECK="1", ZL_NO_BROWSER="1", ZL_E2E_TOKEN=TOKEN)
     with tempfile.TemporaryFile() as console:
         return verify(csv, env, console)
 
@@ -157,11 +160,12 @@ def verify(csv, env, console):
         from runpy import run_path
         APP_VERSION = run_path(str(ROOT / 'version.py'))['APP_VERSION']
         homepage = body.decode('utf-8')
+        log("桌面布局生效", "data-desktop" in homepage and "/static/desktop_ui.js" in homepage)
         log("新构建版本一致", APP_VERSION in homepage, APP_VERSION)
         log("AI 上下文与输出预算控件", all(item in homepage for item in (
             'id="auditContextMode"', 'id="auditOutputTokens"', 'id="auditResearchTools"',
             'value="full"', 'value="16384"')))
-        for resource in ('task_guide.js', 'school_rules_ui.js', 'doi_checks.js', 'model_settings_ui.js', 'task_help.js', 'task_ui.css'):
+        for resource in ('task_guide.js', 'school_rules_ui.js', 'doi_checks.js', 'model_settings_ui.js', 'task_help.js', 'task_ui.css', 'desktop_ui.js', 'desktop_ui.css'):
             code, content = http('/static/' + resource)
             expected = (ROOT / "static" / resource).read_bytes()
             log('新前端资源 ' + resource, code == 200 and content == expected and len(content) > 100)

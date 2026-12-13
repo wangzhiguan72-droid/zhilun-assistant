@@ -236,6 +236,10 @@ def main() -> None:
     if not ICON.exists():
         print(f"[警告] 未找到图标 {ICON}，将使用 PyInstaller 默认图标")
 
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if not shell:
+        sys.exit("构建 Windows 窗口需要 PowerShell。")
+    run([shell, "-NoProfile", "-NonInteractive", "-File", str(ROOT / "scripts/build_window.ps1")])
     # 2) PyInstaller 构建
     print("\n[2/4] PyInstaller 构建中（首次约 1-3 分钟）...")
     cmd = [sys.executable, "-m", "PyInstaller", str(SPEC), "--noconfirm"]
@@ -255,7 +259,7 @@ def main() -> None:
     print(f"构建完成！")
     print(f"  产物：{exe}")
     print(f"  体积：{size_mb:.1f} MB")
-    print(f"  用法：双击运行，自动打开浏览器（默认 http://127.0.0.1:5000）")
+    print("  快速启动版：dist/Zhilun-Desktop/Zhilun.exe（保留同目录 _internal）")
     print()
     print("  建议再跑一次功能验证：")
     print("      .venv/Scripts/python.exe scripts/exe_e2e.py")

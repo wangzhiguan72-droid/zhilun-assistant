@@ -8,11 +8,12 @@ v2.57 增量：`school_format.py` 注册独立 Blueprint，接收规范预览和
 
 ---
 
-## 一、总体结构：一个 Flask 进程，三个 Tab
+## 一、总体结构：桌面窗口与本地 Flask 后端
 
 ```
-浏览器（templates/index.html 单页，原生 JS，无构建步骤）
-        │  fetch / SSE
+Windows：WinForms 原生窗口 + 嵌入式 WebView2（native/DesktopHost.cs）
+源码开发：浏览器（python app.py）
+        │  templates/index.html + static/ 原生 JS，fetch / SSE
         ▼
    app.py（Flask，唯一入口）
         │
@@ -273,7 +274,7 @@ cache_key = hash(model + PROMPT_VERSION + method + summary_canonical_json)
 | CLI | `python cli.py` | 无 | 直接调纯函数，不走 HTTP |
 | H5 / 容器 | `gunicorn --config gunicorn.conf.py wsgi:application` | gunicorn | Linux/macOS/容器 |
 | H5（Windows 服务器） | `python wsgi.py` | waitress | gunicorn 不支持 Windows |
-| 桌面 | PyInstaller 产物 | 同上（内嵌） | 见 `README-DESKTOP.md` |
+| Windows 桌面 | `dist/Zhilun-Desktop/Zhilun.exe` 或 `dist/智论助手.exe` | 私有回环 Flask + WinForms/WebView2 | 独立窗口，见 `README-DESKTOP.md` |
 
 关键设计点：
 
@@ -367,20 +368,11 @@ cache_key = hash(model + PROMPT_VERSION + method + summary_canonical_json)
 
 ---
 
-## 五之五、`desktop_launcher.py` —— 桌面启动器（v2.19）
+## 五之五、Windows 桌面窗口（v3.0 预览开发中）
 
-双击图标后的第一件事：判断 5000 端口上**是不是自己人**，是就复用并开浏览器，
-否则顺延端口起新实例。三条要点：
+`desktop_launcher.py` 通过 `werkzeug.make_server` 把服务绑定在 `127.0.0.1` 的系统分配端口，每次启动生成新的私有令牌。`DesktopService` 校验 Host 和 `X-Zhilun-Desktop` 请求头后才把请求交给 Flask。它启动 `native/DesktopHost.cs` 编译出的 WinForms 宿主，由 WebView2 加载本地页面并给同源请求附加令牌。关闭原生窗口后，启动器停止服务和临时 WebView2 用户配置。
 
-* **回环请求强制不走代理**：`_http_get` 挂空 `ProxyHandler`。开了代理工具时
-  `urlopen` 会把 127.0.0.1 也发给代理，"已有实例" 就永远检测不到 → 起了第二个
-  （端口还不一样，用户以为刚才的数据丢了）。
-* **身份判定用 JSON 不用子串**：`/health` 必须是合法 JSON、`ok` 为真，且
-  `service` 标记（若有）等于 `zhilun-assistant`。**缺字段仍算自家（老版本），
-  字段不对才算别人** —— 5000 是 Flask 默认端口，撞车概率不低。
-* **报错路径不二次崩溃**：`_wait_for_enter()` 吞 `EOFError` / `OSError`
-  （`--windowed` 打包 / CI 没有 stdin）；`app.run` 显式 `use_reloader=False`
-  并捕获 `OSError`（检测端口与实际绑定之间有时间差，被抢了给可读提示而非 traceback）。
+桌面窗口与源码开发入口共用 `app.py` 的计算、规则和 AI 能力；`python app.py` 仍可供开发时在浏览器中调试。打包入口 `build_desktop.py` 自动调用 `scripts/build_window.ps1`，再通过 `desktop.spec` 产出带 `_internal` 的快速版与单文件版。`scripts/window_smoke.py` 检查打包后窗口、页面和桌面命令桥实际就绪；`scripts/exe_e2e.py` 继续检查功能链路。v3.0 预览产物尚未发布，已发布的 v2.65 构建验证记录不代表新窗口版已通过验证。
 
 ---
 

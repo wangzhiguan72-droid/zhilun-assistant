@@ -112,7 +112,6 @@ hiddenimports = [
     'docx',              # python-docx：论文 .docx 读取 / Word 导出
     'pypdf',             # 论文 .pdf 读取（万方/知网 AES 加密自动解）
     'openpyxl',          # pandas 读 .xlsx
-    'pystray',           # v2.22 桌面托盘常驻（未装则启动器自动降级）
     'numpy',
     'scipy',
     'scipy.stats',
@@ -529,6 +528,13 @@ hiddenimports = [
     'xlrd',
 ]
 
+# Ship only redistributable x64 runtime files, never the SDK or its tools.
+for component in ('DeskHost.exe', 'Microsoft.Web.WebView2.Core.dll',
+                  'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll'):
+    datas.append(('build/window/' + component, 'window'))
+for notice in ('LICENSE.txt', 'NOTICE.txt'):
+    datas.append(('build/window/sdk/' + notice, 'window'))
+
 a = Analysis(
     ['desktop_launcher.py'],
     pathex=[],
@@ -561,7 +567,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -569,3 +575,10 @@ exe = EXE(
     entitlements_file=None,
     icon='assets/icon.ico',
 )
+
+# The unpacked edition uses the same analysis but skips onefile extraction
+# on each launch. The release-compatible standalone exe is still produced.
+fast = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Zhilun',
+           console=False, upx=False, icon='assets/icon.ico')
+portable = COLLECT(fast, a.binaries, a.datas, strip=False, upx=False,
+                   name='Zhilun-Desktop')

@@ -38,13 +38,13 @@
   }
   function save() {
     const saved = {}; values.forEach(id=>saved[id]=el(id).value); flags.forEach(id=>saved[id]=el(id).checked);
-    try { localStorage.setItem(key,JSON.stringify(saved)); updateChoice(); return true; }
+    try { (window.desktopModelStore || localStorage).setItem(key,JSON.stringify(saved)); updateChoice(); return true; }
     catch (_) { el('modelStatus').textContent = '浏览器存储不可用；输入仅在本页有效，刷新后需重填。'; return false; }
   }
   function clear() {
     el('modelMode').value='off'; el('modelURL').value='';el('modelKey').value='';el('modelID').value='';
     flags.forEach(id=>el(id).checked=false); el('modelTestResult').textContent='';
-    try {localStorage.removeItem(key);} catch (_) {}
+    try {(window.desktopModelStore || localStorage).removeItem(key);} catch (_) {}
     el('modelStatus').textContent='本页 AI 已关闭；服务端环境配置未被修改。';
   }
   function credentials(byok) {
@@ -55,7 +55,7 @@
     try {
       const r=await fetch('/api/model/status'); const j=await r.json(); if(!r.ok||!j.ok)throw new Error();
       const configured=Object.entries(j.server.providers).filter(([,v])=>v.configured).map(([k])=>k);
-      el('modelStatus').textContent='实例来源：当前运行进程环境；同目录配置文件：'+(j.server.config_files_present.join('、')||'未发现')+'。\n已检测到服务端配置字段：'+(configured.join('、')||'无')+'（仅填写状态，未验证连通）。\n浏览器选择：'+(el('modelMode').value==='off'?'AI 已关闭':el('modelProvider').value+'/'+el('modelID').value+' · 已填写未测试')+'。历史测试成功不保证当前可用。';
+      el('modelStatus').textContent='实例来源：当前运行进程环境；同目录配置文件：'+(j.server.config_files_present.join('、')||'未发现')+'。\n已检测到服务端配置字段：'+(configured.join('、')||'无')+'（仅填写状态，未验证连通）。\n当前选择：'+(el('modelMode').value==='off'?'AI 已关闭':el('modelProvider').value+'/'+el('modelID').value+' · 已填写未测试')+'。历史测试成功不保证当前可用。';
     } catch (_) {el('modelStatus').textContent='未能读取当前实例配置状态；不代表模型可用。';}
   }
   let generation=0;
@@ -80,7 +80,7 @@
   }
   function restore() {
     try {
-      const saved=JSON.parse(localStorage.getItem(key)||'{}');
+      const saved=JSON.parse((window.desktopModelStore || localStorage).getItem(key)||'{}');
       values.forEach(id=>{el(id).value=typeof saved[id]==='string'?saved[id]:(id==='modelMode'?'off':id==='modelProvider'?'custom_primary':id.startsWith('taskMode_')?'inherit':id.startsWith('taskProvider_')?'custom_primary':'');});
       flags.forEach(id=>el(id).checked=saved[id]===true);
       updateChoice();

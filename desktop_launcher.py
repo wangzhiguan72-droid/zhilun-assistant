@@ -124,8 +124,12 @@ class DesktopService:
 
     def __call__(self, environ, respond):
         supplied = environ.pop("HTTP_X_ZHILUN_DESKTOP", "")
+        # A review link is its own capability. The share route checks that the
+        # random token exists and has not expired before reading or annotating.
+        review = (environ.get("REQUEST_METHOD") in ("GET", "POST")
+                  and re.fullmatch(r"/s/[A-Za-z0-9_-]{12}", environ.get("PATH_INFO", "")))
         if (environ.get("HTTP_HOST") != "127.0.0.1:" + environ["SERVER_PORT"]
-                or not secrets.compare_digest(supplied.encode(), self.token.encode())):
+                or not (review or secrets.compare_digest(supplied.encode(), self.token.encode()))):
             respond("403 Forbidden", [("Content-Type", "text/plain")])
             return [b"Private desktop session"]
         if not self.ready.wait(90) or self.app is None:

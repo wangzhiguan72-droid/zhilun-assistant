@@ -137,7 +137,12 @@ jobs:
             $existing = $release | ConvertFrom-Json
             if (-not $existing.isDraft) { throw "Release $tag is already public; refusing to replace published assets" }
           } else {
-            gh release create $tag --draft --title $tag --generate-notes --verify-tag
+            $notes = "docs/releases/$tag.md"
+            if (Test-Path -LiteralPath $notes) {
+              gh release create $tag --draft --title "智论助手 $tag · Windows 桌面版" --notes-file $notes --verify-tag
+            } else {
+              gh release create $tag --draft --title $tag --generate-notes --verify-tag
+            }
             if ($LASTEXITCODE -ne 0) { throw 'Could not create draft release' }
           }
           gh release upload $tag release-assets/Zhilun-Windows.exe release-assets/Zhilun-Desktop.zip release-assets/SHA256SUMS.txt release-assets/version.json --clobber

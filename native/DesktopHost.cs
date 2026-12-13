@@ -115,7 +115,9 @@ internal sealed class DesktopHost : Form
                 Uri uri;
                 if (Uri.TryCreate(e.Uri, UriKind.Absolute, out uri))
                 {
-                    if (SameOrigin(uri)) view.CoreWebView2.Navigate(uri.ToString());
+                    // A reviewer must not replace the active editor and lose its state.
+                    if (SameOrigin(uri) && !uri.AbsolutePath.StartsWith("/s/", StringComparison.Ordinal))
+                        view.CoreWebView2.Navigate(uri.ToString());
                     else OpenExternal(uri);
                 }
             };

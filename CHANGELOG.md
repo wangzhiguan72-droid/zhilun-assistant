@@ -1,10 +1,13 @@
 # 更新日志
 
-## v3.0（Windows 桌面版，待发布）
+## v3.0（Windows 桌面版，2026-12-13）
+
+- 过渡阶段求稳可用 [v2.65](https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/tag/v2.65)，想尝试新桌面窗口可用 [v3.0](https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/tag/v3.0)。反馈请发至 [fanshuoxingkewang@qq.com](mailto:fanshuoxingkewang@qq.com)，附图或日志请先去除个人信息。
 
 - 主入口改为独立 Windows 窗口，使用系统 WebView2 和原生菜单。关闭窗口后停止该窗口的本地计算服务。
 - 桌面工作区采用侧栏导航，支持键盘操作。各窗口使用独立会话，模型设置在本次窗口中生效。
 - 新增真实桌面窗口启动检查，保留打包后的统计、论文核查和导出验证。
+- 修复私有会话拦截协作审阅链接的问题。单独打开报告时保留原编辑窗口，并验证审阅者无法浏览报告列表。
 
 ## Windows 预览版 preview-20261212（基于 v2.65，2026-12-12）
 

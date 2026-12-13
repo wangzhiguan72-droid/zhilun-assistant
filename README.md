@@ -1,5 +1,9 @@
 # 智论助手 · ZhiLun Assistant
 
+## Windows 版本选择
+
+**求稳可用 [v2.65 已验证版本](https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/tag/v2.65)，想体验独立桌面窗口可用 [v3.0](https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/tag/v3.0)。** v3.0 是过渡阶段的新桌面版，欢迎反馈使用体验、性能与问题。请先去除论文、数据和日志中的个人信息，再发至 [fanshuoxingkewang@qq.com](mailto:fanshuoxingkewang@qq.com)。安装要求、文件校验和两种打包形式见[桌面端说明](README-DESKTOP.md)。
+
 在「提交前规范体检」中展开「学校要求与 DOCX 格式」，确认规则后检查 Word 原稿。报告会为可定位的正文字体、字号和行距问题提供「下载带批注的 Word 副本」。在 Word 中修改后，回到同一份报告点击「上传修改稿复查」。原段文字唯一且对应范围通过原规则时显示「已修复」，段落改写或重复导致无法定位时显示「待复核」。
 
 统计复算演示提供合成论文和配套数据。展开示例即可查看论文第三节的原句、回归所用列、有效样本数及本机算出的两种 R²。
@@ -8,7 +12,7 @@
 
 v2.59 参赛交付记录：在自选跨章节/全文 AI 审阅基础上，增加可选研究工具，允许模型主动补读论文、调用本地统计复算并给出假说核验状态。工具模式最多两轮补证和一次最终审阅；不开 AI 不外发，原始数据表仍不发送。学校规范只在本次页面内存中保留；PDF 字体字号不判定。使用方式与公开复验边界见[研究工具说明](docs/RESEARCH_TOOLS.md)。参赛材料已统一至本地v2.59交付修订，旧包归档；远端仓库及公开Release未自动同步。
 
-已发布的 v2.65 Windows 版可下载使用。新的 v3.0 原生窗口预览版尚未发布，构建与校验方法见[桌面端说明](README-DESKTOP.md)。论文核查的有界返工目前通过[配对 A/B 实验](docs/RESEARCH_TOOLS.md#评审返工-ab-实验)启用。
+Windows 版本的选择与下载入口见上文。论文核查的有界返工目前通过[配对 A/B 实验](docs/RESEARCH_TOOLS.md#评审返工-ab-实验)启用。
 
 **装在你电脑里的毕业论文「答辩前自查闸机」。**
 
@@ -230,7 +234,7 @@ python app.py
 
 源码开发模式在浏览器打开 <http://127.0.0.1:5000>（默认只监听本机，不对外暴露）。
 
-> 💡 不想装 Python？已发布的 v2.65 Windows 版可直接使用；v3.0 原生窗口版的本地构建方法见 [README-DESKTOP.md](README-DESKTOP.md)。
+> 💡 不想装 Python？可下载上文对应版本的 Windows 程序。v3.0 桌面版的安装要求与本地构建方法见 [README-DESKTOP.md](README-DESKTOP.md)。
 > 也可以用 Docker：`docker compose up`。
 > 想分享给同学用（公网 H5）：照着 [部署上手指南.md](部署上手指南.md) 敲命令即可。
 
@@ -290,7 +294,7 @@ Key 时建议设一个整数，防止账单失控；默认 0 = 不启用。观�
 
 ### Windows 桌面端（推荐）
 
-原生 WinForms 窗口内嵌 WebView2，提供数据体检、统计分析、图表、论文核查、图表 AI 核查、副驾驶和 Word 导出。关闭窗口即退出本次服务。构建产物和运行要求见 [README-DESKTOP.md](README-DESKTOP.md)。v3.0 预览版尚未发布，已发布的 v2.65 仍可使用。
+原生 WinForms 窗口内嵌 WebView2，提供数据体检、统计分析、图表、论文核查、图表 AI 核查、副驾驶和 Word 导出。关闭窗口即退出本次服务。下载、构建产物和运行要求见 [README-DESKTOP.md](README-DESKTOP.md)。
 
 `python app.py` 保留为源码开发入口，可在浏览器中访问本机界面；Windows 用户日常使用请运行桌面版 exe。
 

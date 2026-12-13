@@ -1,10 +1,12 @@
-# 智论助手 · Windows 桌面端（v3.0 预览开发中）
+# 智论助手 · Windows 桌面端（v3.0）
 
-v3.0 使用 Windows 原生 WinForms 窗口和嵌入式 Microsoft Edge WebView2。双击程序后直接进入桌面窗口，不打开系统浏览器，也不依赖托盘。窗口内仍使用同一套本地 Flask 后端和统计、论文核查能力。**此预览版尚未发布**；已发布的 v2.65 Windows 安装包仍可下载使用。
+**求稳建议使用 [v2.65](https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/tag/v2.65)，想尝试独立桌面窗口可使用 [v3.0](https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/tag/v3.0)。** v3.0 处于过渡阶段。欢迎把功能、速度、界面和兼容性反馈发到 [fanshuoxingkewang@qq.com](mailto:fanshuoxingkewang@qq.com)。请先去除论文、数据和日志中的个人信息。
+
+v3.0 使用 Windows 原生 WinForms 窗口和嵌入式 Microsoft Edge WebView2。双击程序后直接进入桌面窗口，不打开系统浏览器，也不依赖托盘。窗口内仍使用同一套本地 Flask 后端和统计、论文核查能力。
 
 ## 使用与退出
 
-完成本地构建后，有两种 Windows 产物：
+打开 [v3.0 下载页](https://github.com/wangzhiguan72-droid/zhilun-assistant/releases/tag/v3.0)，日常使用推荐完整解压 `Zhilun-Desktop.zip`，双击其中的 `Zhilun.exe`。也可下载单文件版 `Zhilun-Windows.exe`。从源码构建时，两种程序的位置如下：
 
 | 产物 | 用法 |
 | --- | --- |
@@ -16,6 +18,8 @@ v3.0 使用 Windows 原生 WinForms 窗口和嵌入式 Microsoft Edge WebView2�
 桌面启动器在 `127.0.0.1` 上使用系统分配的临时端口，并为每次启动生成私有会话令牌。窗口对本地请求附带令牌，其他本机页面不能直接访问该会话。WebView2 每次使用临时用户配置目录，关闭后清理；在窗口的模型设置中输入的 Key 只保留在这次桌面会话的临时配置内。服务端 Key 仍可通过系统环境变量或 exe 同目录的 `.env` 配置，不打进安装包。
 
 桌面端默认最多使用 4 个 OpenBLAS 计算线程，以减少多核机器上每个窗口的内存开销。已配置的 `OPENBLAS_NUM_THREADS` 优先。
+
+主动生成的协作审阅链接可以在本机浏览器单独打开，访问范围仅限链接对应的报告和批注。关闭原工作窗口后链接失效。向其他设备发送前，请下载离线快照并检查是否包含敏感信息。
 
 ## 从源码构建
 
@@ -54,7 +58,7 @@ v2.65 曾出现 GitHub Windows 构建与本地 Windows 构建测试结果不同�
 
 `python app.py` 仍可在源码目录启动 Flask 开发服务，供开发和调试使用。开发者可在浏览器中访问本机页面，**不是面向用户推荐的 Windows 桌面启动方式**。桌面端应运行上述 exe。
 
-正式版下载和校验以相应 GitHub Release 所附的文件名及 `SHA256SUMS.txt` 为准。维护者可用 `Get-FileHash -Algorithm SHA256 <下载文件>` 与发布的校验值比对。**本页描述的 v3.0 预览产物尚未发布**，不要把旧版 Release 文件当成新桌面窗口版。
+下载和校验以相应 GitHub Release 所附的文件名及 `SHA256SUMS.txt` 为准。维护者可用 `Get-FileHash -Algorithm SHA256 <下载文件>` 与发布的校验值比对。快速启动版须完整解压 ZIP，再运行其中的 `Zhilun.exe`。
 
 | 文件 | 作用 |
 | --- | --- |

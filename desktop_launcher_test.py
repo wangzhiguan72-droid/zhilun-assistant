@@ -110,6 +110,11 @@ def fake_window(url, token):
     check("回环地址不含令牌", url.startswith("http://127.0.0.1:") and token not in url)
     def wait():
         check("普通浏览器不能访问", request(url)[0] == 403)
+        share = url.split("?")[0] + "s/abcDEF1234_-"
+        check("持有审阅链接可在本机打开报告", request(share)[0] == 200)
+        check("审阅链接不能访问列表", request(url.split("?")[0] + "api/review/list")[0] == 403)
+        check("不放行审阅链接下的任意路径", request(share + "/other")[0] == 403)
+        check("不放行短审阅码", request(url.split("?")[0] + "s/abc")[0] == 403)
         check("其他会话不能访问", request(url, "x" * 64)[0] == 403)
         check("拒绝不同主机", request(url, token, "localhost:1234")[0] == 403)
         check("窗口请求正常", request(url, token) == (200, b"desktop"))

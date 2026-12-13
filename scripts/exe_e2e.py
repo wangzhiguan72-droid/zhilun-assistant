@@ -132,7 +132,8 @@ def main():
     print("启动 exe ...")
     # 使用文件避免管道写满阻塞。仅失败时把末尾诊断交给回归脚本。
     env = dict(os.environ, ZL_NO_UPDATE_CHECK="1", ZL_NO_BROWSER="1", ZL_E2E_TOKEN=TOKEN)
-    with tempfile.TemporaryFile() as console:
+    with tempfile.TemporaryDirectory() as reviews, tempfile.TemporaryFile() as console:
+        env["REVIEW_SHARE_DIR"] = reviews
         return verify(csv, env, console)
 
 
@@ -145,6 +146,16 @@ def verify(csv, env, console):
             log("exe 启动并 /health 就绪", False, reason)
             return 1
         log("exe 启动并 /health 就绪", True)
+        status, body = http("/api/review/share", "POST", {"markdown": "synthetic-review-123"})
+        share = json.loads(body)
+        guest = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with guest.open(BASE + "/s/" + share["token"], timeout=10) as response:
+            log("本机审阅链接可独立阅读", status == 200 and b"synthetic-review-123" in response.read())
+        try:
+            with guest.open(BASE + "/api/review/list", timeout=10):
+                log("审阅者不能获取其他报告", False)
+        except urllib.error.HTTPError as exc:
+            log("审阅者不能获取其他报告", exc.code == 403)
 
         # 1) 首页
         st, body = http("/")

@@ -16,5 +16,5 @@ APP_TITLE = f"{APP_NAME} {APP_VERSION}"   # 桌面启动器横幅用
 
 
 def badge_text() -> str:
-    """页面角标文案（内测版 vX.Y.Z）。"""
-    return f"内测版 {APP_VERSION}"
+    """页面角标随正式版本更新。"""
+    return APP_VERSION

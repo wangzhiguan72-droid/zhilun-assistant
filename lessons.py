@@ -10,6 +10,8 @@
           + 触发时的证据文本,事后单看这一行也能明白"当时发生了什么"。
     三轮确认(质量把关):第 1 次只记录不出声;第 2 次提示"再犯 1 次将确认";
           第 3 次起 status=confirmed,才开始催"固化进《行业规则.json》"。
+          **且必须来自至少 MIN_INDEPENDENT 份不同数据**——同一份数据反复重跑
+          只算一次出现,不算独立验证(否则"重传三次"就能把猜测固化成经验)。
     误报关(错误经验不沉淀):用户点「这条是误报」→ false_pos++;
           false_pos≥2 且过半 → status=rejected,之后静音(不再标注、
           不再催固化),但记录保留可追溯。
@@ -17,6 +19,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
@@ -24,8 +27,24 @@ import time
 from pathlib import Path
 
 LESSONS_FILENAME = "经验库.jsonl"
-CONFIRM_SEEN = 3          # 三轮:第 3 次出现确认为经验
+CONFIRM_SEEN = 3          # 三轮:第 3 次出现才够格确认为经验
+MIN_INDEPENDENT = 2       # 且至少来自 2 份不同数据(指纹不同)
 REJECT_FALSE_POS = 2      # 误报 ≥2 次…
+MAX_FINGERPRINTS = 20     # 指纹只留最近这么多个,防 JSONL 无限膨胀
+
+
+def data_fingerprint(df) -> str:
+    """数据内容指纹:同一份数据重跑 → 同指纹 → 不算独立验证。
+
+    只哈希内容,不落任何单元格明文;调用方拿到的只是 16 位十六进制串。
+    """
+    import pandas as pd
+    try:
+        digest = pd.util.hash_pandas_object(df, index=False).sum()
+        payload = f"{df.shape}|{list(df.columns)}|{list(map(str, df.dtypes))}|{int(digest)}"
+    except Exception:  # noqa: BLE001 - 指纹失败按"无法证明独立"处理,绝不当作独立
+        return ""
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _base_dirs() -> list[Path]:
@@ -135,17 +154,30 @@ def get(key: str) -> dict | None:
     return None
 
 
+def _independent(entry: dict) -> int:
+    """这条经验已见过多少份**不同**数据（指纹去重后的个数）。"""
+    return len({f for f in (entry.get("fingerprints") or []) if f})
+
+
 def record(issues: list[dict], source: str = "datacheck",
-           col_stats: dict | None = None) -> None:
-    """把本次发现并入经验库(同类 key 合并:seen++/last/上下文,不堆行)。"""
+           col_stats: dict | None = None, fingerprint: str = "") -> None:
+    """把本次发现并入经验库(同类 key 合并:seen++/last/上下文,不堆行)。
+
+    同一次报告里同 key 的多条 issue 只计一次出现；确认还要求指纹互不相同
+    的数据达到 MIN_INDEPENDENT 份。
+    """
     if not issues:
         return
     entries = _load()
     by_key = {e["key"]: e for e in entries}
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     changed = False
+    # 同一份报告里同 key 的多条 issue 只算一次出现（旧实现逐条 seen++，
+    # 一份报告里三条同类问题就能直接顶到 confirmed）。
+    first_of_key: dict[str, dict] = {}
     for it in issues:
-        k = issue_key(it)
+        first_of_key.setdefault(issue_key(it), it)
+    for k, it in first_of_key.items():
         ctx = _ctx_of(it, col_stats)
         e = by_key.get(k)
         if e is None:
@@ -153,7 +185,7 @@ def record(issues: list[dict], source: str = "datacheck",
                  "text": str(it.get("title") or "")[:160],
                  "context": ctx, "seen": 0, "false_pos": 0, "useful": 0,
                  "status": "candidate", "first": now, "last": now,
-                 "sources": []}
+                 "sources": [], "fingerprints": []}
             entries.append(e)
             by_key[k] = e
         e["seen"] = int(e.get("seen", 0)) + 1
@@ -161,9 +193,16 @@ def record(issues: list[dict], source: str = "datacheck",
         e["context"] = _merge_ctx(e.get("context") or {}, ctx)
         if source not in (e.get("sources") or []):
             e["sources"] = (e.get("sources") or []) + [source]
+        if fingerprint:
+            known = [f for f in (e.get("fingerprints") or []) if f]
+            if fingerprint not in known:
+                known.append(fingerprint)
+            e["fingerprints"] = known[-MAX_FINGERPRINTS:]
         # 三轮确认(第 CONFIRM_SEEN 次起转正;已拒绝的不自动复活)
+        # 且必须来自 MIN_INDEPENDENT 份不同数据——同一份数据重跑不产生独立性。
         if (e.get("status") == "candidate"
-                and e["seen"] >= CONFIRM_SEEN and not e.get("false_pos")):
+                and e["seen"] >= CONFIRM_SEEN and not e.get("false_pos")
+                and _independent(e) >= MIN_INDEPENDENT):
             e["status"] = "confirmed"
         changed = True
     if changed:
@@ -193,7 +232,8 @@ def annotate(issues: list[dict]) -> None:
                    f"——已确认为经验")
         else:
             tag = (f"〔经验库〕「{col}」同类第 {seen + 1} 次出现{rng}"
-                   f"——累计 {CONFIRM_SEEN} 次将确认为经验")
+                   f"——累计 {CONFIRM_SEEN} 次、且来自 {MIN_INDEPENDENT} 份"
+                   f"不同数据将确认为经验")
         it["explain"] = (str(it.get("explain") or "") + f";{tag}")
         if e.get("status") == "confirmed":
             it["suggestion"] = (

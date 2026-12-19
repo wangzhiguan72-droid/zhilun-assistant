@@ -8,8 +8,14 @@
     用 `python -m plugin_worker` 起独立解释器就完全不碰 `__main__`，干净得多。
 
 协议（全部走内存管道，**不落盘**）：
-    stdin  : pickle(plugin_path, df, kwargs)
+    stdin  : pickle(plugin_path, df, kwargs)          # 执行一个插件
+             pickle({"mode": "scan", "paths": [...]})  # 只读 SCHEMA，不执行 run
     stdout : pickle(("ok", result)) 或 pickle(("err", "ExcType: msg"))
+
+scan 模式（v3.1）：扫描阶段**也**放进子进程。主进程 import 插件就等于把服务端
+环境变量（各家 API Key）摊开给插件的 import 期代码看，而 import 期代码是最容易
+被塞私货的地方。scan 只把 SCHEMA 字典与「有没有 run」传回去，插件模块本身
+不回传 —— 主进程拿到的永远只是数据。
 
 用法：
     python -m plugin_worker        # 供 plugin_registry 调用，不要手工跑
@@ -39,9 +45,47 @@ def _load(path: str):
     return mod
 
 
+def _scan(paths: list[str]) -> list[dict]:
+    """只读每个插件的 SCHEMA / 有没有 run，不执行 run。
+
+    每个插件单独 try —— **单个坏插件（含 import 期 sys.exit）不拖垮整次扫描**。
+    """
+    rows: list[dict] = []
+    for path in paths:
+        try:
+            mod = _load(path)
+        except BaseException as e:  # noqa: BLE001 - 插件是外部代码
+            rows.append({"path": path,
+                         "error": f"导入失败：{type(e).__name__}: {e}"})
+            continue
+        schema = getattr(mod, "SCHEMA", None)
+        try:
+            pickle.dumps(schema)
+        except BaseException as e:  # noqa: BLE001
+            rows.append({"path": path,
+                         "error": f"SCHEMA 无法传回主进程：{type(e).__name__}: {e}"})
+            continue
+        rows.append({"path": path, "schema": schema,
+                     "has_run": callable(getattr(mod, "run", None))})
+    return rows
+
+
+def _handle(request):
+    """把一次请求变成 (tag, payload)；插件抛的一切都变成消息。"""
+    if isinstance(request, dict) and request.get("mode") == "scan":
+        return "ok", _scan(list(request.get("paths") or []))
+
+    path, df, kwargs = request
+    mod = _load(path)
+    run = getattr(mod, "run", None)
+    if not callable(run):
+        raise AttributeError("插件必须暴露可调用的 run(df, **kw)")
+    return "ok", run(df, **(kwargs or {}))
+
+
 def main() -> int:
     try:
-        path, df, kwargs = pickle.load(sys.stdin.buffer)
+        request = pickle.load(sys.stdin.buffer)
     except Exception as e:  # noqa: BLE001 - 入口协议层，任何错误都要回给父进程
         pickle.dump(("err", f"BadRequest: {type(e).__name__}: {e}"),
                     sys.stdout.buffer)
@@ -59,12 +103,7 @@ def main() -> int:
     sys.stdout = sys.stderr
     try:
         try:
-            mod = _load(path)
-            run = getattr(mod, "run", None)
-            if not callable(run):
-                raise AttributeError("插件必须暴露可调用的 run(df, **kw)")
-            result = run(df, **(kwargs or {}))
-            payload = ("ok", result)
+            payload = _handle(request)
         except BaseException as e:  # noqa: BLE001 - 插件是外部代码，崩溃也要变成消息
             payload = ("err", f"{type(e).__name__}: {e}")
     finally:

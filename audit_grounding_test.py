@@ -8,10 +8,31 @@ import llm_audit
 from agents.prompts import PAPER_CHECK_SYSTEM
 
 
+class _SharedScopeRouter:
+    """测试替身：没有 BYOK 身份，走项目方 Key 的全站共享缓存域。"""
+
+    def cache_scope(self):
+        return ""
+
+
 class AuditGroundingTest(unittest.TestCase):
+    def test_digest_status_words_match_rule_engine_vocabulary(self):
+        import audit as rule_engine
+        digest_words = {"ok", "minor_diff", "mismatch", "unknown"}
+        self.assertEqual(digest_words, set(rule_engine._STATUS_CN) - {"no_real"})
+        for status in digest_words:
+            digest = llm_audit.build_rule_digest(
+                {"comparisons": [{"status": status, "paper": "p", "real": "q"}]})
+            self.assertIn(rule_engine._STATUS_CN[status], digest)
+            self.assertNotIn(status, digest)
+        # no_real 走独立分支，不套状态词
+        digest = llm_audit.build_rule_digest(
+            {"comparisons": [{"status": "no_real", "reason": "分组列缺失"}]})
+        self.assertIn("未判定", digest)
+
     def test_comparisons_have_stable_references_and_keep_local_values(self):
         audit = {"comparisons": [
-            {"status": "diff", "paper": "t=2.50", "real": "t=2.31"},
+            {"status": "mismatch", "paper": "t=2.50", "real": "t=2.31"},
             {"status": "no_real", "reason": "分组列缺失"}],
             "suggestions": ["核对效应量"]}
         digest = llm_audit.build_rule_digest(audit)
@@ -25,8 +46,8 @@ class AuditGroundingTest(unittest.TestCase):
 
     def test_long_evidence_is_omitted_whole_instead_of_cutting_a_fact(self):
         digest = llm_audit.build_rule_digest({"comparisons": [
-            {"status": "diff", "paper": "A" * 2000, "real": "tail-secret"},
-            {"status": "match", "paper": "n=41", "real": "n=41"}]})
+            {"status": "mismatch", "paper": "A" * 2000, "real": "tail-secret"},
+            {"status": "ok", "paper": "n=41", "real": "n=41"}]})
         self.assertLessEqual(len(digest), llm_audit._DIGEST_LIMIT)
         self.assertNotIn("[C001]", digest)
         self.assertIn("[C002]", digest)
@@ -34,7 +55,7 @@ class AuditGroundingTest(unittest.TestCase):
         self.assertNotIn("AAAA", digest)
 
     def test_model_receives_evidence_and_report_preserves_it_verbatim(self):
-        class Router:
+        class Router(_SharedScopeRouter):
             task_policy = {"mode": "unified"}
             _last_usage = {}
             _resolved = {}
@@ -50,7 +71,7 @@ class AuditGroundingTest(unittest.TestCase):
                 return "依据 [C001]，两处数值需核对。"
 
         router = Router()
-        audit = {"comparisons": [{"status": "diff", "paper": "2.50", "real": "2.31"}]}
+        audit = {"comparisons": [{"status": "mismatch", "paper": "2.50", "real": "2.31"}]}
         with patch.object(agents, "get_router", return_value=router):
             text, error, _ = llm_audit.audit_paper_with_llm("自造论文", audit, "")
         self.assertIsNone(error)
@@ -59,6 +80,57 @@ class AuditGroundingTest(unittest.TestCase):
         self.assertIn("2.50", text)
         self.assertIn("2.31", text)
         self.assertIn("模型意见", text)
+
+    def test_unsupported_numbers_are_flagged_and_never_cached(self):
+        class Router(_SharedScopeRouter):
+            task_policy = None
+            _last_usage = {}
+            _resolved = {}
+
+            def _get_agent(self, _state):
+                return type("Agent", (), {"model_name": "fixture"})()
+
+            def last_invocation(self):
+                return {}
+
+            def complete(self, state, prompt, **kwargs):
+                return "据 [C001]，t 值应为 9.99。"
+
+        audit = {"comparisons": [{"status": "mismatch", "paper": "t=2.50", "real": "t=2.31"}]}
+        with patch.object(agents, "get_router", return_value=Router()), \
+             patch.object(llm_audit.llm_cache, "put") as put:
+            text, error, meta = llm_audit.audit_paper_with_llm("自造论文 t=2.50", audit, "")
+        self.assertIsNone(error)
+        self.assertFalse(meta["claims"]["ok"])
+        self.assertEqual([i["value"] for i in meta["claims"]["unsupported_numbers"]], ["9.99"])
+        self.assertIn("未溯源主张（待验证）", text)
+        self.assertIn("9.99", text)
+        self.assertIn("不判定造假", text)
+        put.assert_not_called()
+
+    def test_fully_traced_review_is_still_cached(self):
+        class Router(_SharedScopeRouter):
+            task_policy = None
+            _last_usage = {}
+            _resolved = {}
+
+            def _get_agent(self, _state):
+                return type("Agent", (), {"model_name": "fixture"})()
+
+            def last_invocation(self):
+                return {}
+
+            def complete(self, state, prompt, **kwargs):
+                return "据 [C001]，t=2.31 与论文不符，请核对。"
+
+        audit = {"comparisons": [{"status": "mismatch", "paper": "t=2.50", "real": "t=2.31"}]}
+        with patch.object(agents, "get_router", return_value=Router()), \
+             patch.object(llm_audit.llm_cache, "put") as put:
+            text, error, meta = llm_audit.audit_paper_with_llm("自造论文 t=2.50", audit, "")
+        self.assertIsNone(error)
+        self.assertTrue(meta["claims"]["ok"])
+        self.assertNotIn("未溯源主张", text)
+        put.assert_called_once()
 
     def test_calibration_does_not_treat_dropout_or_numbers_as_proof(self):
         self.assertNotIn("0.5N<n<N", PAPER_CHECK_SYSTEM)
@@ -71,7 +143,7 @@ class AuditGroundingTest(unittest.TestCase):
         from docx import Document
         from export_docx import markdown_to_docx
         digest = llm_audit.build_rule_digest({"comparisons": [
-            {"status": "diff", "paper": "p < .05", "real": "p=.07"}]})
+            {"status": "mismatch", "paper": "p < .05", "real": "p=.07"}]})
         report = llm_audit._wrap("请核对 [C001]", "论文", digest)
         content = "\n".join(p.text for p in Document(io.BytesIO(markdown_to_docx(report))).paragraphs)
         self.assertIn("p < .05", content)
@@ -91,7 +163,7 @@ class AuditGroundingTest(unittest.TestCase):
         self.assertEqual(len(doc.tables), 0)
 
     def test_requested_context_and_output_budget_reach_model_without_extra_calls(self):
-        class Router:
+        class Router(_SharedScopeRouter):
             task_policy = {"mode": "unified"}
             _last_usage = {}
             _resolved = {}
@@ -128,7 +200,9 @@ class AuditGroundingTest(unittest.TestCase):
                 text, error, _ = llm_audit.audit_paper_with_llm("a"*120001, {}, "", **options)
                 self.assertIsNone(text)
                 self.assertTrue(error)
-            router.assert_not_called()
+            # 审计日志会取一次 router 只为记缓存域指纹，那不是模型调用；
+            # 真正要守住的是：超范围/非法预算一律不真调。
+            router.complete.assert_not_called()
 
     def test_http_options_are_forwarded_only_when_ai_is_requested(self):
         import app as application
@@ -157,7 +231,7 @@ class AuditGroundingTest(unittest.TestCase):
             self.assertEqual(r.get_json()["llm_context"], {"mode": "full"})
 
     def test_research_mode_bypasses_cached_review_and_attaches_tool_ledger(self):
-        class Router:
+        class Router(_SharedScopeRouter):
             task_policy = None
             _last_usage = None
             _resolved = {}
@@ -180,7 +254,7 @@ class AuditGroundingTest(unittest.TestCase):
 
     def test_research_failure_keeps_known_usage_but_total_is_unknown(self):
         from research_review import ResearchReviewError
-        class Router:
+        class Router(_SharedScopeRouter):
             task_policy = None
             def _get_agent(self, state):
                 return type("Agent", (), {"model_name": "fixture"})()

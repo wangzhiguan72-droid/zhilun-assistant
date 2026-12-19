@@ -60,6 +60,8 @@ datas = [
     ('llm_enhance.py', '.'),
     ('llm_audit.py', '.'),
     ('llm_review.py', '.'),
+    ('claim_check.py', '.'),          # v3.1 叙述溯源校验（llm_audit / llm_enhance / audit_chat）
+    ('audit_log.py', '.'),            # v3.1 统一 AI 调用审计日志
     ('multimodal_agent.py', '.'),   # v2.9 ④多模态图表核查
 
     # —— 导出 ——
@@ -489,6 +491,8 @@ hiddenimports = [
     'access_guard',
     'audit',
     'audit_chat',
+    'audit_log',
+    'claim_check',
     'cross_platform',
     'datacheck',
     'defense_pack',

@@ -2831,6 +2831,9 @@ def _run_plugin_method(df: pd.DataFrame, payload: dict,
     插件也没有 → 原样返回 MissingField 文案（对用户无感）。
     插件执行 / 契约 / 结果合理性的一切错误都是 PluginError（= ValueError），
     在这里统一转成中文提示；返回结果已过 validate_result 合理性校验。
+
+    v3.1：结果**带来源标记**，不与内置方法同级 —— 插件代码未经本项目审过，
+    只过了「结果像不像统计结果」这一关，不等于算得对。
     """
     method = str(payload.get("method") or "")
     plugins, _errs = plugin_registry.load_plugins()
@@ -2844,6 +2847,13 @@ def _run_plugin_method(df: pd.DataFrame, payload: dict,
         return None, str(e)
     except Exception as e:  # noqa: BLE001 — 插件层的意外错误也不炸接口
         return None, f"插件「{info.label}」执行失败：{e}"
+
+    result["source"] = {"kind": "plugin", "grade": "unverified",
+                        "label": info.label, "module": info.module}
+    markdown = result.get("markdown")
+    result["markdown"] = (markdown if isinstance(markdown, str) else "") + (
+        f"\n\n> **第三方插件结果**（模块 `{info.module}`）：未经内置方法校验，"
+        "与内置方法不同级；引用前请自行核对。\n")
     return result, None
 
 
@@ -2957,7 +2967,8 @@ def _augment_dc(df, report):
             }
         lessons.annotate(report.get("issues", []))
         lessons.record(report.get("issues", []), source="datacheck",
-                       col_stats=cs)
+                       col_stats=cs,
+                       fingerprint=lessons.data_fingerprint(df))
     except Exception:  # noqa: BLE001
         pass
     return report
@@ -3486,6 +3497,8 @@ def api_audit_chat():
     # 引用回执：让前端能显示"这条回答基于哪些数字"（可审计）
     cited = {
         "方法": summary.get("method_cn") or summary.get("method_key") or "",
+        "论文声称方法": summary.get("paper_method_cn")
+        or summary.get("paper_method_key") or "",
         "统计量": summary.get("kind_cn") or "",
         "论文值": summary.get("paper"),
         "实算值": summary.get("real"),

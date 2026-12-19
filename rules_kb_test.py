@@ -65,11 +65,11 @@ issue_a = {"category": "行业规则·取值越界", "title": "「焦虑得分�
            "explain": "x", "suggestion": "y"}
 cs = {"焦虑得分": {"dtype": "int64", "min": 1, "max": 7, "unique": 7,
                  "samples": [1, 2, 3, 7]}}
-def _round(tag_expr):
+def _round(tag_expr, fingerprint="fpA"):
     """模拟 app 流程:先标注(基于历史)再记录。"""
     f = dict(issue_a)
     lessons.annotate([f])
-    lessons.record([issue_a], source="t", col_stats=cs)
+    lessons.record([issue_a], source="t", col_stats=cs, fingerprint=fingerprint)
     return f
 
 f1 = _round("第1轮")
@@ -82,7 +82,14 @@ f3 = _round("第3轮")
 check("第 3 次仍候选口径(记录后才转正)",
       "将确认为经验" in str(f3["explain"]), str(f3["explain"]))
 e = lessons.get(lessons.issue_key(issue_a))
-check("第 3 次记录后自动转正 confirmed", e["status"] == "confirmed", str(e.get("status")))
+check("同一份数据重跑 3 次不自动转正(独立性不足)",
+      e["status"] == "candidate" and e["seen"] == 3, str(e.get("status")))
+check("指纹只记一份(重跑不产生独立性)",
+      lessons._independent(e) == 1, str(e.get("fingerprints")))
+f3b = _round("第3轮·换数据", fingerprint="fpB")
+e = lessons.get(lessons.issue_key(issue_a))
+check("换一份数据后满足独立性 → 转正 confirmed", e["status"] == "confirmed",
+      str(e.get("status")))
 check("上下文带列统计(防事后看不懂)",
       e["context"].get("min") == 1 and e["context"].get("max") == 7
       and "7" in [str(x) for x in (e["context"].get("samples") or [])],
@@ -90,6 +97,21 @@ check("上下文带列统计(防事后看不懂)",
 check("同类合并为一行(不堆重复)", len([l for l in
       (TMP / lessons.LESSONS_FILENAME).read_text(encoding="utf-8").splitlines()
       if l.strip()]) == 1)
+
+print("[4b] 同一份报告里同 key 多条只计一次出现")
+issue_b = dict(issue_a)
+issue_b["columns"] = ["抑郁得分"]
+issue_c = dict(issue_a)
+issue_c["columns"] = ["压力得分"]
+before = lessons.get(lessons.issue_key(issue_a))["seen"]
+lessons.record([issue_a, issue_a, issue_a, issue_b, issue_c], source="t",
+               col_stats=cs, fingerprint="fpC")
+check("同报告 3 条同 key 只 +1",
+      lessons.get(lessons.issue_key(issue_a))["seen"] == before + 1,
+      str(lessons.get(lessons.issue_key(issue_a))["seen"]))
+check("不同列的同类问题各自成 key(不串)",
+      lessons.get(lessons.issue_key(issue_b)) is not None
+      and lessons.get(lessons.issue_key(issue_c)) is not None)
 f4 = _round("第4轮")
 check("转正后催固化+把关提示", "固化" in str(f4["suggestion"])
       and "误报" in str(f4["suggestion"]), str(f4["suggestion"]))
@@ -103,7 +125,7 @@ f5 = dict(issue_a)
 lessons.annotate([f5])
 check("拒绝后静音(不再标注)", "经验库" not in str(f5.get("explain", "")))
 st = lessons.stats()
-check("stats 汇总", st["entries"] == 1 and st["rejected"] == 1, str(st))
+check("stats 汇总", st["entries"] == 3 and st["rejected"] == 1, str(st))
 
 print("[5] draft_with_llm(mock complete)")
 draft = rules_kb.draft_with_llm(

@@ -24,11 +24,15 @@
 1. **沙箱执行**：插件跑在**独立子进程**（`python -m plugin_worker`），
    超时即杀（默认 10s）。插件写死循环只会让这一次调用失败，
    不会冻住整个界面。数据经 stdin/stdout 的 pickle 管道传递，**不落盘**。
+   子进程的环境变量走**白名单**（`_ENV_ALLOW`）—— 服务端的 API Key 不会
+   出现在插件能读到的任何地方。
 2. **结果合理性校验** `validate_result()`：p 必须在 [0,1]、自由度必须 > 0、
    样本量必须 ≥ 2。校验不通过**绝不进报告**——
    宁可报错，也不能把 `p=2` 这种鬼东西显示给用户。
 3. **契约校验**：SCHEMA 缺字段 / key 不合法 / 没有可调用的 `run` → 该插件
    加载失败并**记录原因**，其余插件照常可用（单个坏插件不拖垮市场）。
+   扫描阶段同样在子进程里做（`{"mode": "scan"}`），主进程**不 import 插件**
+   —— import 期代码同样拿不到服务端环境。
 
 关于**冻结环境**（PyInstaller 打包的 exe）：此时 `sys.executable` 是程序本体
 而不是 Python 解释器，起不了子进程 → 自动降级为**进程内执行**并通过
@@ -106,15 +110,18 @@ def _bad_schema(module: str, why: str) -> dict[str, str]:
     return {"module": module, "error": why}
 
 
-def _validate_schema(mod, path: Path) -> tuple[PluginInfo | None, str]:
-    """校验一个插件模块的 SCHEMA + run，返回 (PluginInfo | None, 错误原因)。"""
+def _validate_schema_data(schema: Any, has_run: bool,
+                          path: Path) -> tuple[PluginInfo | None, str]:
+    """校验 SCHEMA + run 是否可调用，返回 (PluginInfo | None, 错误原因)。
+
+    只吃**数据**（子进程扫出来的 SCHEMA 字典），这样扫描阶段就不必在主进程里
+    import 插件代码——插件的 import 期代码原本能读到服务端环境变量里的 Key。
+    """
     name = path.name
 
-    run = getattr(mod, "run", None)
-    if not callable(run):
+    if not has_run:
         return None, f"{name}：缺少可调用的 run(df, **kw)"
 
-    schema = getattr(mod, "SCHEMA", None)
     if not isinstance(schema, dict):
         return None, f"{name}：缺少 SCHEMA 字典"
 
@@ -159,44 +166,115 @@ def _validate_schema(mod, path: Path) -> tuple[PluginInfo | None, str]:
     ), ""
 
 
+def _scan_inprocess(paths: list[str]) -> list[dict[str, Any]]:
+    """进程内扫描（冻结环境兜底）：主进程 import 插件，SCHEMA 直接从模块取。"""
+    import importlib.util
+
+    rows: list[dict[str, Any]] = []
+    for path in paths:
+        try:
+            spec = importlib.util.spec_from_file_location(
+                f"_zl_plugin_{Path(path).stem}", path)
+            if spec is None or spec.loader is None:
+                rows.append({"path": path, "error": "无法构造 module spec"})
+                continue
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)   # 插件的 import 必须无副作用
+        except BaseException as e:  # noqa: BLE001 - 坏插件只记不抛
+            rows.append({"path": path,
+                         "error": f"导入失败：{type(e).__name__}: {e}"})
+            continue
+        rows.append({"path": path, "schema": getattr(mod, "SCHEMA", None),
+                     "has_run": callable(getattr(mod, "run", None))})
+    return rows
+
+
+def _scan_subprocess(paths: list[str], timeout: float) -> list[dict[str, Any]]:
+    """在子进程里扫描：主进程**不 import 插件**，只拿回 SCHEMA 数据。"""
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "plugin_worker"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=_sandbox_env(),
+        )
+    except Exception as e:  # noqa: BLE001
+        raise PluginError(f"无法启动插件扫描沙箱：{type(e).__name__}: {e}") from e
+
+    try:
+        out, err = proc.communicate(
+            pickle.dumps({"mode": "scan", "paths": list(paths)}), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+        raise PluginError(
+            f"插件扫描超时（>{timeout:g}s，已强制终止），本次未加载任何插件。") from None
+
+    try:
+        tag, payload = pickle.loads(out)
+    except Exception as e:  # noqa: BLE001
+        detail = (err or b"").decode("utf-8", "replace")[:300]
+        raise PluginError(
+            f"插件扫描沙箱返回了无法解析的结果（{type(e).__name__}）"
+            + (f"；stderr：{detail}" if detail else "")) from e
+    if tag == "err":
+        raise PluginError(f"插件扫描出错：{payload}")
+    if not isinstance(payload, list):
+        raise PluginError("插件扫描沙箱返回了非预期的结构")
+    return payload
+
+
 def scan_plugins(plugin_dir: str | Path | None = None
                  ) -> tuple[list[PluginInfo], list[dict[str, str]]]:
     """扫描插件目录。
 
     返回 `(可用插件, 加载失败清单[{"module","error"}])`。
     **单个插件坏掉不影响其它插件** —— 这是市场模型的基本容错。
+
+    v3.1：扫描本身也进子进程。旧实现在主进程里 `exec_module` 每一个插件，
+    插件的 import 期代码因此能读到服务端环境变量里的各家 API Key；
+    现在主进程只收到 SCHEMA 字典（数据），插件代码一行都不在主进程里跑。
     """
     d = Path(plugin_dir) if plugin_dir else PLUGIN_DIR
     if not d.is_dir():
         return [], []
 
-    import importlib.util
+    paths = [p for p in sorted(d.glob("*.py")) if not p.name.startswith("_")]
+    if not paths:
+        return [], []
+
+    if executor() == "subprocess":
+        timeout = max(30.0, 5.0 * len(paths))
+        try:
+            rows = _scan_subprocess([str(p) for p in paths], timeout)
+        except PluginError as e:
+            # 扫描沙箱整体起不来/超时：宁可一个插件都不加载，也不退回主进程 import
+            return [], [_bad_schema("<scan>", str(e))]
+    else:
+        rows = _scan_inprocess([str(p) for p in paths])
 
     found: list[PluginInfo] = []
     errors: list[dict[str, str]] = []
+    by_path = {str(Path(r.get("path", "")).resolve()): r
+               for r in rows if isinstance(r, dict)}
 
-    for path in sorted(d.glob("*.py")):
-        if path.name.startswith("_"):
-            continue
+    for path in paths:
         if len(found) >= MAX_PLUGINS:
             errors.append(_bad_schema(
                 path.name,
                 f"插件数量超过上限 {MAX_PLUGINS}，其余未加载"))
             break
-        try:
-            spec = importlib.util.spec_from_file_location(
-                f"_zl_plugin_{path.stem}", path)
-            if spec is None or spec.loader is None:
-                errors.append(_bad_schema(path.name, "无法构造 module spec"))
-                continue
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)   # 插件的 import 必须无副作用
-        except Exception as e:  # noqa: BLE001 - 坏插件只记不抛
-            errors.append(_bad_schema(
-                path.name, f"导入失败：{type(e).__name__}: {e}"))
+        row = by_path.get(str(path.resolve()))
+        if row is None:
+            errors.append(_bad_schema(path.name, "扫描沙箱没有返回这个插件的结果"))
             continue
-
-        info, why = _validate_schema(mod, path)
+        if row.get("error"):
+            errors.append(_bad_schema(path.name, str(row["error"])))
+            continue
+        info, why = _validate_schema_data(
+            row.get("schema"), bool(row.get("has_run")), path)
         if info is None:
             errors.append(_bad_schema(path.name, why))
         else:
@@ -223,6 +301,8 @@ def plugin_report() -> dict[str, Any]:
     return {
         "ok": True,
         "sandbox": executor(),
+        # 冻结环境走进程内执行：超时保护与环境变量隔离都不成立，必须如实说。
+        "env_isolated": executor() == "subprocess",
         "timeout_sec": timeout_sec(),
         "dir": str(PLUGIN_DIR),
         "count": len(plugins),
@@ -338,19 +418,41 @@ def executor() -> str:
     return "inprocess" if _frozen() else "subprocess"
 
 
-def _run_subprocess(path: str, df: Any, kwargs: dict,
-                    timeout: float) -> Any:
-    """在独立子进程里跑插件，超时即杀。"""
-    env = dict(os.environ)
+#: 插件子进程能看到的**全部**环境变量（v3.1）。
+#: 旧实现 `env = dict(os.environ)` 把服务端环境原样交给插件 —— 插件只要
+#: `os.environ.get("SILICONFLOW_API_KEY")` 就能把项目方的 Key 带走。
+#: 白名单而不是黑名单：新增的任何 `*_API_KEY` / `ZHILUN_*` 默认都进不来。
+_ENV_ALLOW = frozenset({
+    # 解释器与系统（Windows 下缺 SYSTEMROOT 连 socket / 临时目录都会炸）
+    "PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONIOENCODING", "PYTHONUTF8",
+    "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS",
+    # 临时目录 / 用户目录（numpy、pandas 缓存要用；是路径不是凭据）
+    "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    # 本地化
+    "LANG", "LC_ALL", "TZ",
+})
+
+
+def _sandbox_env() -> dict[str, str]:
+    """给插件子进程的环境：只放白名单里的键，PYTHONPATH 钉在项目根。"""
+    env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOW}
     root = str(Path(__file__).resolve().parent)
     old = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{root}{os.pathsep}{old}" if old else root
+    # 插件目录是用户放代码的地方，别让子进程往里写 __pycache__
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
 
+
+def _run_subprocess(path: str, df: Any, kwargs: dict,
+                    timeout: float) -> Any:
+    """在独立子进程里跑插件，超时即杀。"""
     try:
         proc = subprocess.Popen(
             [sys.executable, "-m", "plugin_worker"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=env,
+            stderr=subprocess.PIPE, env=_sandbox_env(),
         )
     except Exception as e:  # noqa: BLE001
         raise PluginError(f"无法启动插件沙箱：{type(e).__name__}: {e}") from e

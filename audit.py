@@ -1044,8 +1044,8 @@ def _attach_comparison_summaries(comparisons: list[dict], real: dict,
     """就地给每条 comparison 挂 summary 子字典；返回同一列表。
 
     summary 字段（前端 / 对话端点共用）：
-        method_key : 论文声称的方法 key（可能为空）
-        method_cn  : 方法中文名（可能为空）
+        method_key : 本次实算用的方法 key（没实算则为空）
+        method_cn  : 实算方法中文名（可能为空）
         kind_cn    : 统计量中文名
         status     : 原样状态
         status_cn  : 中文状态
@@ -1054,15 +1054,19 @@ def _attach_comparison_summaries(comparisons: list[dict], real: dict,
         diff       : 差值（字符串或 None）
         verdict    : 一句话人话结论（模板，零 LLM）
         hint       : 可选的方向性提示（为什么会不一致）
+
+    实算与声称分开存放：旧实现读 real["method"]，而实算只写 method_key，
+    恒为空后回退成论文声称的方法——UI 与 LLM 输入于是把「论文说用了什么」
+    当成「本次实际算了什么」，方法归属就此失真。
     """
-    method_key = real.get("method") or ""
+    method_key = real.get("method_key") or ""
     # 论文声称的方法：取第一条（通常也是唯一一条）用于措辞
     paper_key = ""
     if methods:
         first = methods[0]
         paper_key = first.get("key") or first.get("method") or ""
-    method_cn = _xai_method_label(method_key or paper_key) if (
-        method_key or paper_key) else ""
+    method_cn = _xai_method_label(method_key) if method_key else ""
+    paper_method_cn = _xai_method_label(paper_key) if paper_key else ""
 
     out: list[dict] = []
     for c in comparisons or []:
@@ -1094,8 +1098,10 @@ def _attach_comparison_summaries(comparisons: list[dict], real: dict,
             hint = ""
 
         c["summary"] = {
-            "method_key": method_key or paper_key,
+            "method_key": method_key,
             "method_cn": method_cn,
+            "paper_method_key": paper_key,
+            "paper_method_cn": paper_method_cn,
             "kind_cn": kind_cn,
             "status": st,
             "status_cn": _STATUS_CN.get(st, st),

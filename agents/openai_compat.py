@@ -193,6 +193,10 @@ class OpenAICompatAgent:
         else:
             raw_key = self._require_env(self.env_var)
         self._api_keys = parse_keys(raw_key)
+        # 登记进擦除表：redact() 的"已知 Key 精确替换"这一层只有登记过才生效。
+        # 放在构造期而不是别处——所有子类（含覆盖 _build_client 的 MimoAgent）
+        # 都绕不过这条路径，BYOK 与环境变量 Key 也都在这里汇合。
+        register_many(raw_key)
         self._key_index = 0          # 当前使用的 Key 序号（429 时轮转）
         self._client: Any = None     # 懒加载，Key 轮转时重建
         self._api_key = self._api_keys[0]

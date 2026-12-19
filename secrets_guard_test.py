@@ -105,7 +105,35 @@ check("_short 擦除 Key", FAKE_MAAS not in safe)
 check("_short 仍保留可读报错", "LLM 不可用" in safe and len(safe) > 0)
 
 print()
-print("=== 7. 全量字符串扫描（模拟前端拿到的完整 payload）===")
+print("=== 7. 构造期自动登记（不靠手工 register_secret）===")
+# 刻意用**不匹配任何形态兜底**的 Key：只有"已知 Key 精确替换"生效才擦得掉，
+# 因此这组断言直接锁住 openai_compat._init_provider 的登记接线。
+PLAIN_ENV_KEY = "PLAINKEY-ENVVAR-0123456789"
+PLAIN_BYOK_KEY = "PLAINKEY-BYOK-9876543210"
+PLAIN_ROTATE_A = "PLAINKEY-ROTATE-AAAA1111"
+PLAIN_ROTATE_B = "PLAINKEY-ROTATE-BBBB2222"
+clear_registry()
+check("形态兜底擦不掉这类 Key（前提成立）",
+      redact_secrets(f"k={PLAIN_ENV_KEY}") == f"k={PLAIN_ENV_KEY}")
+
+os.environ["MAAS_API_KEY"] = PLAIN_ENV_KEY
+MaasAgent(model="glm-5")
+check("环境变量 Key 构造期自动登记",
+      PLAIN_ENV_KEY not in redact_secrets(f"401 key={PLAIN_ENV_KEY}"))
+MaasAgent(model="glm-5", api_key=PLAIN_BYOK_KEY)
+check("BYOK Key 构造期自动登记",
+      PLAIN_BYOK_KEY not in redact_secrets(f"401 key={PLAIN_BYOK_KEY}"))
+os.environ["MAAS_API_KEY"] = f"{PLAIN_ROTATE_A},{PLAIN_ROTATE_B}"
+MaasAgent(model="glm-5")
+check("逗号分隔多 Key 全部登记",
+      PLAIN_ROTATE_A not in redact_secrets(f"k={PLAIN_ROTATE_A}")
+      and PLAIN_ROTATE_B not in redact_secrets(f"k={PLAIN_ROTATE_B}"))
+check("自动登记后 _short 出口同样擦除",
+      PLAIN_ENV_KEY not in _short(f"LLM 不可用：key={PLAIN_ENV_KEY} rejected"))
+os.environ["MAAS_API_KEY"] = FAKE_MAAS
+
+print()
+print("=== 8. 全量字符串扫描（模拟前端拿到的完整 payload）===")
 payload = (repr(ma) + str(router.health()) + body + safe +
            str(AgentError(f"x {FAKE_MAAS} y")))
 check("汇总 payload 无 Key", FAKE_MAAS not in payload)

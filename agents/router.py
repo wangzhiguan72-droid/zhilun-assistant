@@ -60,6 +60,8 @@ v0.5 新增（FreeLLMAPI 式推广）：
 from __future__ import annotations
 
 import contextvars
+import hashlib
+import json
 import os
 import threading
 import time
@@ -735,6 +737,24 @@ class Router:
             return getattr(agent, "model_name", "") or ""
         except Exception:  # noqa: BLE001
             return ""
+
+    def cache_scope(self) -> str:
+        """缓存域指纹（v3.1）：BYOK 身份 + 自定义供应商配置。
+
+        结果缓存是跨请求命中的，而 BYOK 请求用的是用户自己的 Key：不把身份
+        写进 key，A 用自己 Key 跑出来的结论会被 B 直接读走（额度记在 A 头上、
+        模型也未必是 B 能用的），反过来同理。这里只把身份压成 16 位 sha256
+        指纹——Key 本身永不进 key，也就永远不会随 key 落到日志或内存快照里。
+        没有用户身份（走项目方环境变量 Key）时返回 ""，全站共享域不变。
+        """
+        keys = self._user_keys
+        cfg = self._custom_cfg
+        if not keys and not cfg:
+            return ""
+        parts = [f"{p}={k}" for p, k in sorted(keys.items())]
+        if cfg:
+            parts.append(json.dumps(cfg, ensure_ascii=False, sort_keys=True))
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
 
     def health(self) -> dict[str, Any]:
         """列出每个状态实际路由到的 Agent + 冷却状态（调试用）。"""

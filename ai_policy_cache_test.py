@@ -25,6 +25,9 @@ class FakeRouter:
     def cache_model_name(self, _state):
         return "zhipu/glm-4.7-flash"
 
+    def cache_scope(self):
+        return ""
+
     def _get_agent(self, _state):
         return SimpleNamespace(model_name="zhipu/glm-4.7-flash")
 

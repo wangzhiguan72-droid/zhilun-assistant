@@ -49,11 +49,15 @@ class LLMCache:
     # ------------------------------------------------------------------
     @staticmethod
     def make_key(model: str, prompt_version: str, method: str,
-                 summary: dict[str, Any]) -> str:
-        """canonical JSON：键排序 + 紧凑分隔，保证相同 summary 一定同 key。"""
+                 summary: dict[str, Any], scope: str = "") -> str:
+        """canonical JSON：键排序 + 紧凑分隔，保证相同 summary 一定同 key。
+
+        scope 是缓存域指纹（Router.cache_scope()）：BYOK 身份不同则 key 不同，
+        跨用户/跨 Key 的结果不会互相命中。留空 = 项目方 Key 的全站共享域。
+        """
         canonical = json.dumps(summary, ensure_ascii=False, sort_keys=True,
                                separators=(",", ":"))
-        payload = f"{model}|{prompt_version}|{method}|{canonical}"
+        payload = f"{model}|{prompt_version}|{method}|{scope}|{canonical}"
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     # ------------------------------------------------------------------

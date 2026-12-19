@@ -14,7 +14,8 @@ LLM 深度解读增强层（v0.4 最终步）
        双平台容灾；用户没配 Key 时提示而不是报错）
 
 v0.5 缓存层（llm_cache.py）：
-    - key = hash(model + PROMPT_VERSION + method + summary_canonical_json)
+    - key = hash(model + PROMPT_VERSION + method + scope + summary_canonical_json)
+      （scope = 缓存域指纹：BYOK 身份不同则 key 不同，跨 Key 不串）
     - 相同统计量重复解读 → 直接命中，跳过 LLM 调用（0 token）
     - 缓存命中不需要 API Key（LLM 挂了旧结果仍可用）
     - 改 FROZEN_SYSTEM 时必须 bump PROMPT_VERSION（旧缓存自动失效）
@@ -29,6 +30,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import audit_log
+from claim_check import check_claims, render_markdown
 from llm_cache import llm_cache
 from tone_guide import TONE_RULES as _TONE_RULES
 
@@ -62,8 +65,25 @@ FROZEN_SYSTEM = (
 _FROZEN_USER_PREFIX = "统计方法：{label}\n统计量 JSON：\n"
 
 
+def _section(text: str, claims: dict[str, Any]) -> str:
+    """解读段 = 模型叙述 + 本地溯源提示（无据数字只提示核对，不判定对错）。"""
+    return ("### 六、AI 深度解读（实验功能，请自行核对数字）\n\n" + text
+            + render_markdown(claims))
+
+
 def enhance_analysis(method: str, summary: dict[str, Any], label: str,
                      *, force: bool = False) -> tuple[str | None, str | None, dict[str, Any]]:
+    """公开入口：生成解读段 + 落一条统一审计日志。"""
+    section, error, meta = _enhance_analysis(method, summary, label, force=force)
+    audit_log.record_call("write_text", meta, error=error,
+                          inputs=(method, label,
+                                  json.dumps(summary, ensure_ascii=False,
+                                             sort_keys=True, default=str)))
+    return section, error, meta
+
+
+def _enhance_analysis(method: str, summary: dict[str, Any], label: str,
+                      *, force: bool = False) -> tuple[str | None, str | None, dict[str, Any]]:
     """调用 Router(write_text) 生成 AI 深度解读段（带 v0.5 缓存）。
 
     返回 (section_md, error, meta)：成功时 error 为 None。
@@ -86,20 +106,24 @@ def enhance_analysis(method: str, summary: dict[str, Any], label: str,
     # 避免容灾切换导致"查缓存时的候选"与"写缓存时的候选"不一致而假性 miss。
     model_name = ""
     explicit_policy = False
+    scope = ""
     try:
         from agents import get_router
         router = get_router()
         explicit_policy = router.task_policy is not None
         model_name = _router_model_name(router, "write_text")
+        scope = router.cache_scope()
     except Exception:  # noqa: BLE001
         pass  # 拿不到模型名也能继续（Key 缺失在下面报）
 
-    cache_key = llm_cache.make_key(model_name, PROMPT_VERSION, method, clean)
+    cache_key = llm_cache.make_key(model_name, PROMPT_VERSION, method, clean,
+                                   scope=scope)
     if not force and not explicit_policy:
         entry = llm_cache.get(cache_key)
         if entry is not None:
-            section = "### 六、AI 深度解读（实验功能，请自行核对数字）\n\n" + entry["text"]
-            return section, None, {"cached": True, "model": model_name}
+            claims = check_claims(entry["text"], stats_json, label)
+            return (_section(entry["text"], claims), None,
+                    {"cached": True, "model": model_name, "claims": claims})
 
     user_prompt = (
         _FROZEN_USER_PREFIX.format(label=label)
@@ -120,8 +144,9 @@ def enhance_analysis(method: str, summary: dict[str, Any], label: str,
         # 兜底：真调失败时再试一次缓存（LLM 挂了，旧结果仍可用；peek 不污染统计）
         entry = llm_cache.peek(cache_key) if not force and not explicit_policy else None
         if entry is not None:
-            section = "### 六、AI 深度解读（实验功能，请自行核对数字）\n\n" + entry["text"]
-            return section, None, {"cached": True, "model": model_name}
+            claims = check_claims(entry["text"], stats_json, label)
+            return (_section(entry["text"], claims), None,
+                    {"cached": True, "model": model_name, "claims": claims})
         return None, f"LLM 不可用：{_short(str(e))}", {"cached": False, "model": model_name}
     except Exception as e:  # noqa: BLE001
         return None, f"LLM 调用异常：{_short(str(e))}", {"cached": False, "model": model_name}
@@ -138,17 +163,21 @@ def enhance_analysis(method: str, summary: dict[str, Any], label: str,
         actual = _router_model_name(get_router(), "write_text")
     except Exception:  # noqa: BLE001
         actual = model_name
+    claims = check_claims(text, stats_json, label)
     if explicit_policy:
         invocation = get_router().last_invocation() or {}
         actual = invocation.get("actual_model") or actual
         model_name = actual or model_name
-    else:
+    elif claims["ok"]:
+        # 无据数字不进共享缓存：缓存跨用户命中，复用一条没溯源的叙述
+        # 等于把"看起来验过的结论"递给下一个人。
         if actual and actual != model_name:
-            llm_cache.put(llm_cache.make_key(actual, PROMPT_VERSION, method, clean), text)
+            llm_cache.put(llm_cache.make_key(actual, PROMPT_VERSION, method,
+                                             clean, scope=scope), text)
             model_name = actual
         llm_cache.put(cache_key, text)
-    section = "### 六、AI 深度解读（实验功能，请自行核对数字）\n\n" + text
-    return section, None, {"cached": False, "model": model_name}
+    return (_section(text, claims), None,
+            {"cached": False, "model": model_name, "claims": claims})
 
 
 def _router_model_name(router, state: str = "write_text") -> str:

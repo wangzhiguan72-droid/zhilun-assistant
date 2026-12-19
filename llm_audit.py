@@ -27,9 +27,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+import os
+from typing import Any, Iterable
 
+import audit_log
 from agents.prompts import PAPER_CHECK_SYSTEM, build_paper_check_prefix
+from claim_check import check_claims, ledger_refs, render_markdown
 from llm_cache import llm_cache
 from paper_context import build_paper_context
 
@@ -60,6 +63,16 @@ _DIGEST_LIMIT = 1500
 # 背景：provider 侧有 prompt 硬上限，长论文整篇塞进去会 400。
 # 保留旧调用默认范围；跨章节/全文须显式选择，不假定开头足够。
 PAPER_PREFIX_LIMIT = 2000
+
+# v3.1：严格复核（run_review_ab）的生产开关，默认关闭。
+# 复核方没有任何工具 —— 它只看得到原始任务（论文摘录 + 规则摘要里的聚合统计量）、
+# 本地工具证据与报告草稿，拿不到原始数据行；结论是模型意见，不等于人工验收。
+REVIEW_AB_ENV = "ZHILUN_REVIEW_AB"
+_REVIEW_AB_OFF = {"0", "off", "false", "no"}
+
+
+def review_ab_enabled() -> bool:
+    return os.environ.get(REVIEW_AB_ENV, "0").strip().lower() not in _REVIEW_AB_OFF
 
 
 # ---------------------------------------------------------------------------
@@ -111,13 +124,17 @@ def build_rule_digest(audit: dict[str, Any]) -> str:
     """把 audit.py 的规则结果压成紧凑摘要，给 LLM 当"数据侧事实"。
 
     适配 audit.py 真实结构：
-        comparisons: [{status: match|diff|unknown|no_real, paper, real, diff}, ...]
+        comparisons: [{status: ok|minor_diff|mismatch|unknown|no_real, paper, real, diff}, ...]
         suggestions: [str, ...]
     摘要是确定性的：同 (论文, 数据, 指令) → 字节相同（缓存 key 稳定的前提）。
     """
     comparisons = audit.get("comparisons") or []
     suggestions = audit.get("suggestions") or []
-    status_map = {"match": "一致", "diff": "不一致", "unknown": "无法比对"}
+    # 词表必须跟 audit._STATUS_CN 对齐：旧表写 match/diff，而规则引擎只产
+    # ok/minor_diff/mismatch/unknown/no_real，于是 get() 全部落空、摘要里直接
+    # 吐英文原词——LLM 拿到的"数据侧事实"就不是人话，也没法按状态推理。
+    status_map = {"ok": "一致", "minor_diff": "略有出入",
+                  "mismatch": "不一致", "unknown": "无法比对"}
     lines: list[str] = []
     for index, c in enumerate(comparisons, 1):
         reference = f"[C{index:03d}]"
@@ -156,6 +173,21 @@ def _digest_hash(digest: str) -> str:
     return hashlib.sha256(digest.encode("utf-8")).hexdigest()[:16]
 
 
+def _verify_claims(text: str, rule_digest: str, context: dict,
+                   extra_ledgers: tuple[str, ...] = (),
+                   extra_refs: Iterable[str] = ()) -> dict[str, Any]:
+    """把模型叙述里的数字/编号回查本次材料；结果进 meta 与报告。
+
+    台账 = 规则摘要 + 本次提供的论文文本 + 工具证据；编号 = 摘要里的 C/S、
+    摘录的 P、工具的 T。找不到出处的只标「待验证」，不判定对错（红线②）。
+    """
+    ledgers = (rule_digest, context.get("prompt_text", ""), *extra_ledgers)
+    refs = (ledger_refs(rule_digest)
+            | {p["id"] for p in context.get("passages", []) if p.get("id")}
+            | ledger_refs(*extra_ledgers) | set(extra_refs))
+    return check_claims(text, *ledgers, allowed_refs=refs)
+
+
 # ---------------------------------------------------------------------------
 # 主入口
 # ---------------------------------------------------------------------------
@@ -164,6 +196,20 @@ def audit_paper_with_llm(paper_text: str, audit: dict[str, Any],
                          context_mode: str = "head", output_tokens: int = _MAX_TOKENS,
                          research_tools: bool = False
                          ) -> tuple[str | None, str | None, dict[str, Any]]:
+    """公开入口：跑审计 + 落一条统一审计日志（模型 / usage / 输入指纹 / claim 表）。"""
+    text, error, meta = _audit_paper_with_llm(
+        paper_text, audit, directive, force=force, context_mode=context_mode,
+        output_tokens=output_tokens, research_tools=research_tools)
+    audit_log.record_call("paper_check", meta, error=error,
+                          inputs=(paper_text, directive, context_mode, output_tokens))
+    return text, error, meta
+
+
+def _audit_paper_with_llm(paper_text: str, audit: dict[str, Any],
+                          directive: str, *, force: bool = False,
+                          context_mode: str = "head", output_tokens: int = _MAX_TOKENS,
+                          research_tools: bool = False
+                          ) -> tuple[str | None, str | None, dict[str, Any]]:
     """调用 Router(paper_check → V4-Pro) 生成深度审计段（带响应缓存）。
 
     返回 (section_md, error, meta)：成功时 error 为 None。
@@ -201,20 +247,25 @@ def audit_paper_with_llm(paper_text: str, audit: dict[str, Any],
 
     # ---- 响应缓存（v0.5，复用 llm_cache 的 LRU）----
     from agents import get_router
-    explicit_policy = get_router().task_policy is not None
+    router = get_router()
+    explicit_policy = router.task_policy is not None
     model_name = _router_model_name()
     cache_key = llm_cache.make_key(
         model_name, PROMPT_VERSION, "paper_check",
         {"paper": paper_hash, "rules": _digest_hash(rule_digest),
          "directive": directive, "output_tokens": output_tokens},
+        scope=router.cache_scope(),
     )
     if not force and not explicit_policy and not research_tools:
         entry = llm_cache.get(cache_key)
         if entry is not None:
+            claims = _verify_claims(entry["text"], rule_digest, context)
             meta = {"cached": True, "model": model_name,
-                     "input_tokens": 0, "output_tokens": 0,
-                     "cost_estimate": 0.0, "context": context_meta}
-            return _wrap(entry["text"], paper_text, rule_digest, context), None, meta
+                    "input_tokens": 0, "output_tokens": 0,
+                    "cost_estimate": 0.0, "context": context_meta,
+                    "claims": claims}
+            return (_wrap(entry["text"], paper_text, rule_digest, context)
+                    + render_markdown(claims), None, meta)
 
     # ---- 变量区（规则发现 + 指令），永远在冻结前缀之后 ----
     parts: list[str] = ["数据侧核查发现：", rule_digest]
@@ -231,16 +282,42 @@ def audit_paper_with_llm(paper_text: str, audit: dict[str, Any],
             from research_review import run_research_review
             text, research = run_research_review(router, user_prompt, paper_text, context_mode,
                                                   output_tokens, context)
+            review = None
+            if review_ab_enabled():
+                from research_review import run_review_ab
+                try:
+                    text, review = run_review_ab(router, text, research, user_prompt,
+                                                 output_tokens)
+                except Exception as exc:  # noqa: BLE001 - 复核失败不丢基线报告
+                    review = {"status": "error", "failure_reason": "review_ab_failed",
+                              "error_type": type(exc).__name__, "rounds": [], "calls": [],
+                              "usage": None, "version": "review-ab-v1"}
             usage = research.get("usage")
+            if review and review.get("usage"):
+                # 复核也是真调用：两边都报全才敢加总，缺一边就如实记未知。
+                usage = ({k: (usage.get(k, 0) or 0) + (review["usage"].get(k, 0) or 0)
+                          for k in ("prompt_tokens", "completion_tokens", "cached_tokens")
+                          if k in usage and k in review["usage"]} if usage else None)
             wrapped = _wrap(text, paper_text, rule_digest, context)
             wrapped = wrapped.replace("> 输入覆盖：", "> 初始输入覆盖：", 1)
             wrapped = wrapped.replace("其余文本未提供，不能视为已审阅。",
                                       "此为初始材料；追加补读范围见工具证据，未提供内容不能视为已审阅。", 1)
-            return wrapped, None, {
+            claims = _verify_claims(
+                text, rule_digest, context,
+                extra_ledgers=(json.dumps(research.get("trace") or [],
+                                          ensure_ascii=False),))
+            section = wrapped + render_markdown(claims)
+            if review:
+                section += _review_note(review)
+            meta = {
                 "cached": False, "model": research["calls"][-1]["model"],
                 "input_tokens": usage.get("prompt_tokens") if usage else None,
                 "output_tokens": usage.get("completion_tokens") if usage else None,
-                "cost_estimate": None, "context": context_meta, "research": research}
+                "cost_estimate": None, "context": context_meta,
+                "research": research, "claims": claims}
+            if review:
+                meta["review_ab"] = review
+            return section, None, meta
 
         def _call_once() -> str:
             # v2.50：改走 router.complete——429/运行时失败自动冷却并轮转容灾链
@@ -276,22 +353,29 @@ def audit_paper_with_llm(paper_text: str, audit: dict[str, Any],
             # 付费档估算：按 deepseek-v4-Pro 牌价（未命中 ¥12/M、输出 ¥24/M，
             # 2026-09-09 官方价）——非该模型实价，仅作额度参考。
             cost = (input_paid * 12 + output_tokens * 24) / 1_000_000
-        if not explicit_policy:
+        claims = _verify_claims(text, rule_digest, context)
+        if not explicit_policy and claims["ok"]:
+            # 未经溯源校验的叙述不进共享缓存：缓存是跨用户命中的，一条无据
+            # 数字一旦被复用，就成了"看起来验过的结论"。
             llm_cache.put(cache_key, text)
         meta = {"cached": False,
                 "model": served_model or model_name,
                 "input_tokens": max(input_paid, 0), "output_tokens": output_tokens,
                 # 自选模型服务的账单/价格不可由旧内置价表推定。
                 "cost_estimate": None if explicit_policy else round(cost, 6),
-                "context": context_meta}
-        return _wrap(text, paper_text, rule_digest, context), None, meta
+                "context": context_meta, "claims": claims}
+        return (_wrap(text, paper_text, rule_digest, context)
+                + render_markdown(claims), None, meta)
     except AgentError as e:
         # 兜底：真调失败时回看缓存（LLM 挂了，旧结果仍可用；peek 不污染统计）
         entry = llm_cache.peek(cache_key) if not force and not explicit_policy and not research_tools else None
         if entry is not None:
-            return _wrap(entry["text"], paper_text, rule_digest, context), None, {
+            claims = _verify_claims(entry["text"], rule_digest, context)
+            return (_wrap(entry["text"], paper_text, rule_digest, context)
+                    + render_markdown(claims), None, {
                 "cached": True, "model": model_name,
-                "input_tokens": 0, "output_tokens": 0, "cost_estimate": 0.0, "context": context_meta}
+                "input_tokens": 0, "output_tokens": 0, "cost_estimate": 0.0,
+                "context": context_meta, "claims": claims})
         return None, _short(f"LLM 不可用：{e}"), {"cached": False, "model": model_name,
                                                   "input_tokens": 0, "output_tokens": 0,
                                                   "cost_estimate": 0.0}
@@ -301,6 +385,16 @@ def audit_paper_with_llm(paper_text: str, audit: dict[str, Any],
                                                   "output_tokens": None if research_tools else 0,
                                                   "cost_estimate": None if research_tools else 0.0,
                                                   "research": getattr(e, "meta", None)}
+
+
+def _review_note(audit: dict[str, Any]) -> str:
+    """复核结论的如实说明：模型验收员的意见，不等于人工验收。"""
+    status = {"passed": "通过", "human": "证据不足，已升级人工"}.get(audit.get("status"), "未通过")
+    reason = audit.get("failure_reason")
+    return ("\n\n#### 严格复核（实验）\n\n"
+            f"模型验收员复核 {len(audit.get('rounds') or [])} 轮，结论：{status}"
+            + (f"（原因：{reason}）" if reason else "")
+            + "。这是模型意见，不等于人工验收；未通过不代表论文有误，请按本地证据自行核对。\n")
 
 
 def _wrap(text: str, paper_text: str = "", rule_digest: str = "", context: dict | None = None) -> str:

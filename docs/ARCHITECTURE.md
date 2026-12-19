@@ -2,6 +2,8 @@
 
 本文档面向要读代码 / 改代码的人。产品定位与使用方式见根目录 `README.md`。
 
+v3.1 增量：`claim_check.py` 对模型叙述做逐条溯源（数字与证据编号回查本次材料），`llm_audit.py` / `llm_enhance.py` / `audit_chat.py` 的叙述在进共享缓存前必须通过校验，未通过只标「待验证」。`llm_cache.make_key` 增加缓存域指纹（BYOK 身份 + 自定义供应商），跨身份不再命中同一条。`audit_log.py` 追加式记录每次 AI 调用的模型、用量、输入指纹与 claim 计数（白名单字段，不含正文与数据行）。`plugin_registry.py` 的扫描与执行都走 `plugin_worker` 子进程，子进程环境变量走白名单，插件拿不到服务端 Key；插件结果带 `source` 标记并与内置方法区分。`llm_audit.py` 新增默认关闭的严格复核开关 `ZHILUN_REVIEW_AB`，复核方无工具、只看得到聚合统计量与本地证据。`claim_check.py` 与 `audit_log.py` 已加入 `desktop.spec` 的 datas 与 hiddenimports。
+
 v2.58 增量：`paper_context.py` 在本地选择用户授权范围内的论文上下文；默认head保留2000字符，evidence从全文选取至多24000字符，full提供至多120000字符、超限明确拒绝。P片段保留提取文本偏移与完整输入哈希，模型能基于文本独立提出规则之外的研究疑点。`llm_audit.py`提示版本v6，缓存身份同时考虑全篇输入、策略、摘录和输出预算。API仅在主动启用AI时接收范围与预算；原始数据行不进入模型。
 
 v2.57 增量：`school_format.py` 注册独立 Blueprint，接收规范预览和格式检查请求，请求内验证规范哈希/原文/人工确认并比较 DOCX 有效属性；`model_settings.py` 提供配置存在性及主动连接测试；`agents/task_policy.py` 定义显式模型选择和交接校验契约。前端增量位于 `static/task_guide.js`、`task_help.js`、`school_rules_ui.js`、`model_settings_ui.js` 和 `task_ui.css`。本轮不保存规范正文，不执行 AI 规范提取或 OCR。引导记录仅含每标签页位置，不包含论文或密钥。

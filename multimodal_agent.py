@@ -35,6 +35,7 @@ import json
 import re
 from typing import Any
 
+import audit_log
 from llm_cache import llm_cache
 
 # ---------------------------------------------------------------------------
@@ -81,6 +82,17 @@ _FROZEN_USER_PREFIX = "论文里与这张图对应的结论："
 def audit_image(image_bytes: bytes, mime: str, claim: str,
                 *, force: bool = False) -> tuple[dict[str, Any] | None, str | None,
                                                   dict[str, Any]]:
+    """公开入口：读图核查 + 落一条统一审计日志（只留图片哈希指纹，不留图片本体）。"""
+    result, error, meta = _audit_image(image_bytes, mime, claim, force=force)
+    audit_log.record_call("audit_image", meta, error=error,
+                          inputs=(hashlib.sha256(image_bytes or b"").hexdigest(),
+                                  mime, claim))
+    return result, error, meta
+
+
+def _audit_image(image_bytes: bytes, mime: str, claim: str,
+                 *, force: bool = False) -> tuple[dict[str, Any] | None, str | None,
+                                                   dict[str, Any]]:
     """读图 + 比对结论（带缓存 + 静默降级）。
 
     返回 (result, error, meta)；成功时 error 为 None，result 见模块文档。
@@ -106,17 +118,19 @@ def audit_image(image_bytes: bytes, mime: str, claim: str,
     # ---- 查缓存（key = 图哈希 + 结论句；换结论句 = 换问题，各自成键）----
     model_name = ""
     explicit_policy = False
+    scope = ""
     try:
         from agents import get_router
         router = get_router()
         explicit_policy = router.task_policy is not None
         model_name = _router_model_name(router, "audit_image")
+        scope = router.cache_scope()
     except Exception:  # noqa: BLE001
         pass
 
     cache_key = llm_cache.make_key(
         model_name, PROMPT_VERSION, "audit_image",
-        {"img": img_hash, "claim": claim},
+        {"img": img_hash, "claim": claim}, scope=scope,
     )
     if not force and not explicit_policy:
         entry = llm_cache.get(cache_key)
@@ -185,7 +199,7 @@ def audit_image(image_bytes: bytes, mime: str, claim: str,
     if not explicit_policy and actual and actual != model_name:
         llm_cache.put(llm_cache.make_key(
             actual, PROMPT_VERSION, "audit_image",
-            {"img": img_hash, "claim": claim}), text)
+            {"img": img_hash, "claim": claim}, scope=scope), text)
         model_name = actual
     return parsed, None, {"cached": False, "model": model_name}
 

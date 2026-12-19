@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import audit_log
 from llm_cache import llm_cache
 from paper_writer import lint_draft, Claim
 
@@ -164,6 +165,15 @@ def _short(msg: str, limit: int = 120) -> str:
 
 def polish_paper(text: str, claims: list[Claim], template: str = "latex",
                  *, force: bool = False) -> tuple[str, dict[str, Any]]:
+    """公开入口：润色 + 落一条统一审计日志。"""
+    best, meta = _polish_paper(text, claims, template=template, force=force)
+    audit_log.record_call("polish", meta, error=meta.get("reject_reason") or None,
+                          inputs=(text, template))
+    return best, meta
+
+
+def _polish_paper(text: str, claims: list[Claim], template: str = "latex",
+                  *, force: bool = False) -> tuple[str, dict[str, Any]]:
     """润色一篇论文初稿。
 
     返回 (best_text, meta)：
@@ -189,15 +199,18 @@ def polish_paper(text: str, claims: list[Claim], template: str = "latex",
     meta["lint_before"] = len(orig_issues)
 
     explicit_policy = False
+    scope = ""
     # 模型名（进缓存 key；拿不到也能继续，只命中率略降）
     try:
         from agents import get_router
         explicit_policy = get_router().task_policy is not None
         model_name = _router_model_name(get_router(), "write_text")
+        scope = get_router().cache_scope()
     except Exception:  # noqa: BLE001
         model_name = ""
 
-    cache_key = llm_cache.make_key(model_name, POLISH_PROMPT_VERSION, template, {"t": text})
+    cache_key = llm_cache.make_key(model_name, POLISH_PROMPT_VERSION, template,
+                                   {"t": text}, scope=scope)
 
     # ---- 查缓存（force 时绕过）----
     if not force and not explicit_policy:

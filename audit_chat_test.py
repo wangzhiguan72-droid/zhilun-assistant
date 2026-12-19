@@ -61,7 +61,7 @@ def _reset_router():
 
 
 print('=== 1. _attach_comparison_summaries 结构与措辞 ===')
-real = {"ok": True, "method": "independent_t", "p": 0.041, "t": -2.31}
+real = {"ok": True, "method_key": "independent_t", "p": 0.041, "t": -2.31}
 methods = [{"key": "independent_t", "raw": "独立样本 t 检验"}]
 cmps = [
     {"status": "ok", "kind": "p", "paper": "P < 0.05", "real": "0.0410", "diff": None},
@@ -116,6 +116,28 @@ check("None comparisons 安全", audit._attach_comparison_summaries(None, real, 
 # 无 methods 时不应炸
 out_nm = audit._attach_comparison_summaries([dict(c) for c in cmps], {"ok": True}, [])
 check("无 methods 不炸且 method_cn 为空", out_nm[0]["summary"]["method_cn"] == "")
+
+# 实算方法 ≠ 论文声称方法时，归属必须跟实算走（防"判断没验证就升级为状态"）
+div_real = {"ok": True, "method_key": "mann_whitney"}
+div_methods = [{"key": "independent_t", "raw": "独立样本 t 检验"}]
+div = audit._attach_comparison_summaries(
+    [{"status": "mismatch", "kind": "p", "paper": "P < 0.05", "real": "0.0410",
+      "diff": "0.01"}], div_real, div_methods)[0]["summary"]
+check("实算方法不被论文声称顶替", div["method_key"] == "mann_whitney", div["method_key"])
+check("实算方法中文名跟实算走", div["method_cn"] == "Mann-Whitney U 检验", div["method_cn"])
+check("论文声称方法单独保留", div["paper_method_key"] == "independent_t",
+      div["paper_method_key"])
+check("论文声称方法中文名单独保留",
+      div["paper_method_cn"] == "独立样本 T 检验", div["paper_method_cn"])
+# 实算没跑成时不得拿论文声称冒充实算
+no_real = audit._attach_comparison_summaries(
+    [{"status": "no_real", "reason": "数据列不匹配"}], {"ok": False, "error": "跳过"},
+    div_methods)[0]["summary"]
+check("未实算时 method_key 为空而非论文声称", no_real["method_key"] == "",
+      no_real["method_key"])
+check("未实算时 method_cn 为空而非论文声称", no_real["method_cn"] == "",
+      no_real["method_cn"])
+check("未实算时论文声称仍可查", no_real["paper_method_key"] == "independent_t")
 
 
 print()

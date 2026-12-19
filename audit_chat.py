@@ -25,7 +25,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import audit_log
 from llm_cache import llm_cache
+from claim_check import check_claims, render_markdown
 
 # ---------------------------------------------------------------------------
 # 冻结前缀：字节级不变，为前缀缓存铺路
@@ -54,6 +56,16 @@ _FROZEN_USER_PREFIX = "本条目比对信息（JSON）：\n"
 
 def explain_comparison(summary: dict[str, Any], question: str,
                        *, force: bool = False) -> tuple[str | None, str | None, dict[str, Any]]:
+    """公开入口：回答追问 + 落一条统一审计日志。"""
+    answer, error, meta = _explain_comparison(summary, question, force=force)
+    audit_log.record_call("audit_chat", meta, error=error,
+                          inputs=(json.dumps(summary, ensure_ascii=False,
+                                             sort_keys=True, default=str), question))
+    return answer, error, meta
+
+
+def _explain_comparison(summary: dict[str, Any], question: str,
+                        *, force: bool = False) -> tuple[str | None, str | None, dict[str, Any]]:
     """对单条比对摘要回答用户追问（带缓存 + 容灾 + 静默降级）。
 
     返回 (answer_md, error, meta)；成功时 error 为 None。
@@ -67,6 +79,8 @@ def explain_comparison(summary: dict[str, Any], question: str,
     # 输入最小化：只取白名单字段，防止调用方误传整条 comparison（含多余内容）
     payload = {
         "方法": summary.get("method_cn") or summary.get("method_key") or "",
+        "论文声称方法": summary.get("paper_method_cn")
+        or summary.get("paper_method_key") or "",
         "统计量": summary.get("kind_cn") or "",
         "论文写的值": summary.get("paper"),
         "实算的值": summary.get("real"),
@@ -83,22 +97,26 @@ def explain_comparison(summary: dict[str, Any], question: str,
     # ---- 查缓存（key 含 question，不同追问各自成键）----
     model_name = ""
     explicit_policy = False
+    scope = ""
     try:
         from agents import get_router
         router = get_router()
         explicit_policy = router.task_policy is not None
         model_name = _router_model_name(router, "audit_chat")
+        scope = router.cache_scope()
     except Exception:  # noqa: BLE001
         pass
 
     cache_key = llm_cache.make_key(
         model_name, PROMPT_VERSION, "audit_chat",
-        {"summary": payload, "q": question},
+        {"summary": payload, "q": question}, scope=scope,
     )
     if not force and not explicit_policy:
         entry = llm_cache.get(cache_key)
         if entry is not None:
-            return entry["text"], None, {"cached": True, "model": model_name}
+            claims = check_claims(entry["text"], payload_json, question)
+            return (entry["text"] + render_markdown(claims), None,
+                    {"cached": True, "model": model_name, "claims": claims})
 
     user_prompt = (
         _FROZEN_USER_PREFIX
@@ -119,7 +137,9 @@ def explain_comparison(summary: dict[str, Any], question: str,
     except AgentError as e:
         entry = llm_cache.peek(cache_key) if not force and not explicit_policy else None
         if entry is not None:
-            return entry["text"], None, {"cached": True, "model": model_name}
+            claims = check_claims(entry["text"], payload_json, question)
+            return (entry["text"] + render_markdown(claims), None,
+                    {"cached": True, "model": model_name, "claims": claims})
         return None, f"LLM 不可用：{_short(str(e))}", {"cached": False, "model": model_name}
     except Exception as e:  # noqa: BLE001
         return None, f"LLM 调用异常：{_short(str(e))}", {"cached": False, "model": model_name}
@@ -134,18 +154,22 @@ def explain_comparison(summary: dict[str, Any], question: str,
         actual = _router_model_name(get_router(), "audit_chat")
     except Exception:  # noqa: BLE001
         actual = model_name
+    claims = check_claims(text, payload_json, question)
     if explicit_policy:
         invocation = get_router().last_invocation() or {}
         actual = invocation.get("actual_model") or actual
         model_name = actual or model_name
-    else:
+    elif claims["ok"]:
+        # 无据数字不进共享缓存：缓存是跨用户命中的，复用一条没溯源的叙述
+        # 等于把"看起来验过的结论"递给下一个人。
         if actual and actual != model_name:
             llm_cache.put(llm_cache.make_key(
                 actual, PROMPT_VERSION, "audit_chat",
-                {"summary": payload, "q": question}), text)
+                {"summary": payload, "q": question}, scope=scope), text)
             model_name = actual
         llm_cache.put(cache_key, text)
-    return text, None, {"cached": False, "model": model_name}
+    return (text + render_markdown(claims), None,
+            {"cached": False, "model": model_name, "claims": claims})
 
 
 def _router_model_name(router, state: str = "audit_chat") -> str:
